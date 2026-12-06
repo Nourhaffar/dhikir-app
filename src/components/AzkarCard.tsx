@@ -27,6 +27,8 @@ export type Azkar = {
   category_id?: number;
   count: number;
   is_daily?: number;
+  checked?: number | boolean;
+  current_progress?: number;
   content: string;
   name?: string | null;
 };

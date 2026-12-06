@@ -16,6 +16,8 @@ const CREATE_SCHEMA_SQL = `
     "category_id" INTEGER NOT NULL,
     "count" INTEGER NOT NULL,
     "is_daily" INTEGER,
+    "checked" BOOLEAN DEFAULT 0,
+    "current_progress" INTEGER DEFAULT 0,
     PRIMARY KEY("azkar_id")
   );
 

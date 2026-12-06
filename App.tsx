@@ -1,6 +1,6 @@
 import './src/services/GeofenceTask';
-import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import {
   Cairo_400Regular,
   Cairo_500Medium,
@@ -22,21 +22,25 @@ import {
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import RootNavigator from './src/navigation/RootNavigator';
+import OpeningScreen from './src/screens/OpeningScreen';
 import {
   flushPendingNavigation,
   navigationRef,
 } from './src/navigation/navigationRef';
 import { initDatabase } from './src/db/database';
+import { checkAndResetDaily } from './src/services/DailyResetService';
 import { NotificationService } from './src/services/NotificationService';
 import { useSettings } from './src/store/useSettings';
 import { useReminders } from './src/store/useReminders';
 import { useStore } from './src/store/useStore';
+import { lightColors } from './src/theme/colors';
 import { ThemeProvider, useTheme } from './src/theme/ThemeProvider';
 import { fontFamilies, typography } from './src/theme/typography';
 
 function AppContent() {
   const { colors, mode } = useTheme();
   const [isReady, setIsReady] = useState<boolean>(false);
+  const [showOpening, setShowOpening] = useState<boolean>(true);
   const [initError, setInitError] = useState<string | null>(null);
   const [fontsLoaded, fontError] = useFonts({
     Cairo_400Regular,
@@ -52,6 +56,7 @@ function AppContent() {
     let dbInitialized = false;
     try {
       initDatabase();
+      checkAndResetDaily();
       useStore.getState().loadToday();
       useSettings.getState().loadSettings();
       useReminders.getState().loadReminders();
@@ -62,6 +67,15 @@ function AppContent() {
         error instanceof Error ? error.message : 'تعذر تهيئة قاعدة البيانات';
       setInitError(message);
     }
+
+    const appStateSubscription = AppState.addEventListener(
+      'change',
+      (nextState) => {
+        if (nextState === 'active' && dbInitialized) {
+          checkAndResetDaily();
+        }
+      }
+    );
 
     let isMounted = true;
 
@@ -82,6 +96,7 @@ function AppContent() {
 
     return () => {
       isMounted = false;
+      appStateSubscription.remove();
       NotificationService.cleanup();
     };
   }, []);
@@ -123,6 +138,10 @@ function AppContent() {
     };
   }, [colors, mode]);
 
+  const handleOpeningFinish = useCallback(() => {
+    setShowOpening(false);
+  }, []);
+
   if (initError) {
     return (
       <View
@@ -141,27 +160,24 @@ function AppContent() {
 
   if (!isReady || (!fontsLoaded && !fontError)) {
     return (
-      <View
-        style={[
-          styles.centerContainer,
-          { backgroundColor: colors.background },
-        ]}
-      >
-        <StatusBar style={statusBarStyle} />
-        <ActivityIndicator size="large" color={colors.primary} />
+      <View style={styles.openingBackdrop}>
+        <StatusBar style="light" />
       </View>
     );
   }
 
   return (
-    <NavigationContainer
-      ref={navigationRef}
-      onReady={flushPendingNavigation}
-      theme={navigationTheme}
-    >
-      <StatusBar style={statusBarStyle} />
-      <RootNavigator />
-    </NavigationContainer>
+    <View style={styles.root}>
+      <NavigationContainer
+        ref={navigationRef}
+        onReady={flushPendingNavigation}
+        theme={navigationTheme}
+      >
+        <StatusBar style={showOpening ? 'light' : statusBarStyle} />
+        <RootNavigator />
+      </NavigationContainer>
+      {showOpening ? <OpeningScreen onFinish={handleOpeningFinish} /> : null}
+    </View>
   );
 }
 
@@ -176,6 +192,13 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  openingBackdrop: {
+    flex: 1,
+    backgroundColor: lightColors.primary,
+  },
   centerContainer: {
     flex: 1,
     alignItems: 'center',
