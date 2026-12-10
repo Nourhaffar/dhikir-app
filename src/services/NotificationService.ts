@@ -584,7 +584,7 @@ class NotificationServiceClass {
         identifier: String(addr.address_id),
         latitude: addr.latitude,
         longitude: addr.longitude,
-        radius: addr.radius,
+        radius: Math.max(1, addr.radius),
         notifyOnEnter: true,
         notifyOnExit: false,
       }));

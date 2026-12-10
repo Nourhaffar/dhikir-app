@@ -341,7 +341,7 @@ export function SettingsScreen() {
                 تطبيق ذكر
               </Text>
               <Text style={[styles.aboutVersion, colorStyles.cardSubtitle]}>
-                الإصدار ١.٠.٠
+                الإصدار ١.٠.١
               </Text>
             </View>
             <Text style={[styles.aboutDescription, colorStyles.cardSubtitle]}>

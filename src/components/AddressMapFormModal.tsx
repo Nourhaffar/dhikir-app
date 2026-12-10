@@ -61,12 +61,13 @@ const DEFAULT_COORDS = {
 };
 
 const DEFAULT_RADIUS = 200;
-const MIN_RADIUS = 50;
+const MIN_RADIUS = 0;
 const MAX_SLIDER_RADIUS = 2000;
 const MAX_MAP_RADIUS = 5000;
 const RADIUS_STEP = 50;
 
 const RADIUS_PRESETS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: '٠ م' },
   { value: 100, label: '١٠٠ م' },
   { value: 200, label: '٢٠٠ م' },
   { value: 500, label: '٥٠٠ م' },
@@ -97,12 +98,28 @@ function buildLeafletHtml(
   initialRadius: number,
   isDark: boolean
 ): string {
-  const tileUrl = isDark
-    ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-    : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+  const tileUrl = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
   const strokeColor = isDark ? '#289A60' : '#0F5132';
   const fillColor = isDark ? '#289A60' : '#0F5132';
   const bgColor = isDark ? '#0B1410' : '#F8F4EC';
+  const darkMapCss = isDark
+    ? `
+    .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+    }
+    .leaflet-control-attribution {
+      background: rgba(11, 20, 16, 0.8) !important;
+      color: #B7C9BF !important;
+    }
+    .leaflet-control-attribution a {
+      color: #52C48A !important;
+    }
+    .leaflet-bar a {
+      background-color: #13221B !important;
+      color: #EAF3EE !important;
+      border-color: #243C31 !important;
+    }`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -112,19 +129,19 @@ function buildLeafletHtml(
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    html, body, #map {
+    html, body, #map, .leaflet-container {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
-      background: ${bgColor};
+      background: ${bgColor} !important;
       overflow: hidden;
       font-family: system-ui, -apple-system, sans-serif;
     }
     .leaflet-control-attribution {
       font-size: 9px !important;
       opacity: 0.7;
-    }
+    }${darkMapCss}
     .dhikr-pin {
       width: 34px;
       height: 34px;
@@ -152,7 +169,7 @@ function buildLeafletHtml(
 </head>
 <body>
   <div id="map"></div>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onerror="window.__leafletLoadError = true;"></script>
   <script>
     (function () {
       var currentLat = ${initialLat};
@@ -168,7 +185,7 @@ function buildLeafletHtml(
         }
       }
 
-      if (typeof L === 'undefined') {
+      if (window.__leafletLoadError || typeof L === 'undefined') {
         postToRN({ type: 'error', message: 'Leaflet failed to load' });
         return;
       }
@@ -182,8 +199,8 @@ function buildLeafletHtml(
 
       L.tileLayer('${tileUrl}', {
         maxZoom: 19,
-        subdomains: 'abcd',
-        attribution: '&copy; OpenStreetMap &copy; CARTO'
+        subdomains: 'abc',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
       }).on('tileerror', function () {
         // Fallback silently if a tile fails
       }).addTo(map);
@@ -515,6 +532,17 @@ export function AddressMapFormModal({
     };
   }, [fallbackCoords.latitude, fallbackCoords.longitude, initialAddress, pushToWebView, visible]);
 
+  // Fail fast into offline mode if Leaflet CDN does not respond in time
+  useEffect(() => {
+    if (!visible || Platform.OS === 'web' || mapReady || mapError) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setMapError(true);
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [mapError, mapHtmlKey, mapReady, visible]);
+
   const mapHtml = useMemo(
     () =>
       buildLeafletHtml(
@@ -600,10 +628,34 @@ export function AddressMapFormModal({
         return;
       }
 
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      const { latitude: lat, longitude: lng } = position.coords;
+      let resolvedCoords: { latitude: number; longitude: number } | null = null;
+      try {
+        const position = await Promise.race([
+          Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Location timeout')), 8000)
+          ),
+        ]);
+        resolvedCoords = position.coords;
+      } catch {
+        // Offline fallback: use cached device location if live GPS fix is unavailable
+        const lastKnown = await Location.getLastKnownPositionAsync();
+        if (lastKnown) {
+          resolvedCoords = lastKnown.coords;
+        }
+      }
+
+      if (!resolvedCoords) {
+        Alert.alert(
+          'تعذر تحديد الموقع',
+          'تأكد من تفعيل خدمة الموقع (GPS) ثم حاول مرة أخرى.'
+        );
+        return;
+      }
+
+      const { latitude: lat, longitude: lng } = resolvedCoords;
       userTouchedMapRef.current = true;
       setLatitude(lat);
       setLongitude(lng);
@@ -904,7 +956,7 @@ export function AddressMapFormModal({
                 ref={webViewRef}
                 key={mapHtmlKey}
                 originWhitelist={['*']}
-                source={{ html: mapHtml }}
+                source={{ html: mapHtml, baseUrl: 'https://dhikr.app/' }}
                 onMessage={handleWebViewMessage}
                 onError={() => setMapError(true)}
                 javaScriptEnabled
@@ -924,19 +976,36 @@ export function AddressMapFormModal({
               {mapError ? (
                 <View style={[styles.mapOverlayLoading, colorStyles.loadingBg]}>
                   <Text style={[styles.loadingText, colorStyles.muted]}>
-                    تعذر تحميل الخريطة. تأكد من الاتصال بالإنترنت.
+                    الخريطة غير متاحة بدون إنترنت. يمكنك تحديد موقعك الحالي وحفظ العنوان مباشرة.
                   </Text>
-                  <TouchableOpacity
-                    onPress={() => {
-                      setMapError(false);
-                      setMapReady(false);
-                      setMapHtmlKey((prev) => prev + 1);
-                    }}
-                    style={[styles.retryBtn, colorStyles.primaryBtn]}
-                    accessibilityRole="button"
-                  >
-                    <Text style={styles.retryBtnText}>إعادة المحاولة</Text>
-                  </TouchableOpacity>
+                  <View style={styles.offlineActionsRow}>
+                    <TouchableOpacity
+                      onPress={() => void handleLocateMe()}
+                      disabled={locating}
+                      style={[styles.retryBtn, colorStyles.primaryBtn]}
+                      accessibilityRole="button"
+                      accessibilityLabel="تحديد موقعي الحالي"
+                    >
+                      {locating ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.retryBtnText}>تحديد موقعي الحالي</Text>
+                      )}
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setMapError(false);
+                        setMapReady(false);
+                        setMapHtmlKey((prev) => prev + 1);
+                      }}
+                      style={[styles.retryBtn, styles.retrySecondaryBtn, colorStyles.mutedBtn]}
+                      accessibilityRole="button"
+                    >
+                      <Text style={[styles.retrySecondaryText, colorStyles.text]}>
+                        إعادة المحاولة
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               ) : null}
             </>
@@ -1410,11 +1479,28 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 16,
     paddingVertical: 8,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   retryBtnText: {
     fontFamily: fontFamilies.cairoBold,
     fontSize: 13,
     color: '#FFFFFF',
+    writingDirection: 'rtl',
+  },
+  offlineActionsRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  retrySecondaryBtn: {
+    borderWidth: 1,
+  },
+  retrySecondaryText: {
+    fontFamily: fontFamilies.cairoSemiBold,
+    fontSize: 13,
     writingDirection: 'rtl',
   },
   searchResultsCard: {

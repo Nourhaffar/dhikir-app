@@ -1,5 +1,5 @@
 import './src/services/GeofenceTask';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import {
   Cairo_400Regular,
@@ -22,6 +22,7 @@ import {
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
+import * as SplashScreen from 'expo-splash-screen';
 import RootNavigator from './src/navigation/RootNavigator';
 import OpeningScreen from './src/screens/OpeningScreen';
 import {
@@ -37,6 +38,9 @@ import { useStore } from './src/store/useStore';
 import { lightColors } from './src/theme/colors';
 import { ThemeProvider, useTheme } from './src/theme/ThemeProvider';
 import { fontFamilies, typography } from './src/theme/typography';
+
+// Keep the native splash screen visible until database and font loading finish.
+void SplashScreen.preventAutoHideAsync();
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -62,6 +66,7 @@ function AppContent() {
     Tajawal_500Medium,
     Tajawal_700Bold,
   });
+  const hasHiddenSplashRef = useRef<boolean>(false);
 
   useEffect(() => {
     let dbInitialized = false;
@@ -111,6 +116,16 @@ function AppContent() {
       NotificationService.cleanup();
     };
   }, []);
+
+  const isAppReady = Boolean(initError) || (isReady && (fontsLoaded || Boolean(fontError)));
+
+  useEffect(() => {
+    if (!isAppReady || hasHiddenSplashRef.current) {
+      return;
+    }
+    hasHiddenSplashRef.current = true;
+    void SplashScreen.hideAsync();
+  }, [isAppReady]);
 
   const statusBarStyle = mode === 'dark' ? 'light' : 'dark';
 
