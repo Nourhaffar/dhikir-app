@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
@@ -5,7 +6,8 @@ import { getAddressById, getNotificationsForAddress } from './LocationDB';
 
 export const GEOFENCE_TASK_NAME = 'location-reminder-task';
 export const GEOFENCE_REGION_IDENTIFIER = 'dhikr_geofence_region';
-export const REMINDERS_ANDROID_CHANNEL_ID = 'dhikr_reminders';
+export const DEFAULT_ANDROID_CHANNEL_ID = 'istigfar-reminder';
+export const REMINDERS_ANDROID_CHANNEL_ID = DEFAULT_ANDROID_CHANNEL_ID;
 export const ISTIGFAR_CATEGORY_IDENTIFIER = 'istigfar_reminder';
 
 const MAX_BODY_LENGTH = 200;
@@ -98,14 +100,21 @@ TaskManager.defineTask<GeofenceTaskData>(
             ? `${firstText}\nو ${remainingCount} تذكيرات أخرى`
             : firstText;
 
+        const immediateTrigger: Notifications.NotificationTriggerInput =
+          Platform.OS === 'android'
+            ? { channelId: DEFAULT_ANDROID_CHANNEL_ID }
+            : null;
+
         await Notifications.scheduleNotificationAsync({
           content: {
             title: `تذكير من موقع: ${addressName}`,
             body,
+            color: '#0F5132',
+            priority: Notifications.AndroidNotificationPriority.MAX,
             categoryIdentifier: ISTIGFAR_CATEGORY_IDENTIFIER,
             sound: 'default',
           },
-          trigger: null,
+          trigger: immediateTrigger,
         });
         return;
       }
@@ -115,14 +124,21 @@ TaskManager.defineTask<GeofenceTaskData>(
         geofenceContentRegistry.get(GEOFENCE_REGION_IDENTIFIER) ??
         DEFAULT_GEOFENCE_NOTIFICATION;
 
+      const immediateTrigger: Notifications.NotificationTriggerInput =
+        Platform.OS === 'android'
+          ? { channelId: DEFAULT_ANDROID_CHANNEL_ID }
+          : null;
+
       await Notifications.scheduleNotificationAsync({
         content: {
           title: fallbackContent.title,
           body: truncateText(fallbackContent.body, MAX_BODY_LENGTH),
+          color: '#0F5132',
+          priority: Notifications.AndroidNotificationPriority.MAX,
           categoryIdentifier: ISTIGFAR_CATEGORY_IDENTIFIER,
           sound: 'default',
         },
-        trigger: null,
+        trigger: immediateTrigger,
       });
     } catch (notificationError) {
       console.error(

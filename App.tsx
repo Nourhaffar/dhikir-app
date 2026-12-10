@@ -21,6 +21,7 @@ import {
 } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import * as Notifications from 'expo-notifications';
 import RootNavigator from './src/navigation/RootNavigator';
 import OpeningScreen from './src/screens/OpeningScreen';
 import {
@@ -28,7 +29,7 @@ import {
   navigationRef,
 } from './src/navigation/navigationRef';
 import { initDatabase } from './src/db/database';
-import { checkAndResetDaily } from './src/services/DailyResetService';
+import { AzkarProgressService } from './src/services/AzkarProgressService';
 import { NotificationService } from './src/services/NotificationService';
 import { useSettings } from './src/store/useSettings';
 import { useReminders } from './src/store/useReminders';
@@ -36,6 +37,16 @@ import { useStore } from './src/store/useStore';
 import { lightColors } from './src/theme/colors';
 import { ThemeProvider, useTheme } from './src/theme/ThemeProvider';
 import { fontFamilies, typography } from './src/theme/typography';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 function AppContent() {
   const { colors, mode } = useTheme();
@@ -56,7 +67,7 @@ function AppContent() {
     let dbInitialized = false;
     try {
       initDatabase();
-      checkAndResetDaily();
+      AzkarProgressService.cleanupOldLogs();
       useStore.getState().loadToday();
       useSettings.getState().loadSettings();
       useReminders.getState().loadReminders();
@@ -72,7 +83,7 @@ function AppContent() {
       'change',
       (nextState) => {
         if (nextState === 'active' && dbInitialized) {
-          checkAndResetDaily();
+          useStore.getState().loadToday();
         }
       }
     );

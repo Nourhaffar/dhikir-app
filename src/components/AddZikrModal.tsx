@@ -11,36 +11,51 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { CaretDown, CaretUp, Check, X } from 'phosphor-react-native';
-import type { NewZikrInput } from '../db/database';
+import {
+  CaretDown,
+  CaretUp,
+  Check,
+  Minus,
+  Plus,
+  X,
+} from 'phosphor-react-native';
+import type { CategoryRow, NewZikrInput } from '../db/database';
 import type { ThemeColors } from '../theme/colors';
 import { useTheme } from '../theme/ThemeProvider';
 import { fontFamilies, typography } from '../theme/typography';
-
-export const DEFAULT_ZIKR_CATEGORIES = [
-  'أذكار الصباح',
-  'أذكار المساء',
-  'أذكار النوم',
-  'أذكار بعد الصلاة',
-  'أذكار الاستيقاظ',
-  'الاستغفار والتسبيح',
-  'أدعية',
-] as const;
+import { toArabicDigits } from '../utils/arabicDigits';
 
 export interface AddZikrModalProps {
   visible: boolean;
-  categories?: string[];
+  categories?: CategoryRow[];
   onClose: () => void;
   onSave: (input: NewZikrInput) => void;
 }
 
+const COUNT_PRESETS = [1, 3, 7, 33, 100] as const;
+
 const PALETTE_PRIMARY_CONTAINER = '#E6F0EA';
+const PALETTE_ACCENT_CONTAINER = '#FFEFCE';
+const PALETTE_ON_ACCENT_CONTAINER = '#3D2E00';
 const PALETTE_SURFACE_MUTED = '#F4F0E8';
 const PALETTE_ON_SURFACE_SECONDARY = '#484741';
 
+const ARABIC_DIACRITICS_REGEX = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
+
+function normalizeArabicText(value: string): string {
+  return value
+    .replace(ARABIC_DIACRITICS_REGEX, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export function AddZikrModal({
   visible,
-  categories,
+  categories = [],
   onClose,
   onSave,
 }: AddZikrModalProps) {
@@ -51,48 +66,72 @@ export function AddZikrModal({
     [colors, isDark]
   );
 
-  const categoryOptions = useMemo(() => {
-    const merged: string[] = [];
-    const seen = new Set<string>();
-    const addUnique = (cat: string) => {
-      const trimmed = cat.trim();
-      if (trimmed.length > 0 && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        merged.push(trimmed);
-      }
-    };
-
-    for (const cat of DEFAULT_ZIKR_CATEGORIES) {
-      addUnique(cat);
-    }
-    if (categories) {
-      for (const cat of categories) {
-        addUnique(cat);
-      }
-    }
-    return merged;
-  }, [categories]);
-
-  const defaultCategory = categoryOptions[0] ?? 'أذكار الصباح';
-
   const [name, setName] = useState<string>('');
   const [content, setContent] = useState<string>('');
-  const [source, setSource] = useState<string>('');
-  const [selectedCategory, setSelectedCategory] =
-    useState<string>(defaultCategory);
-  const [categoryMenuOpen, setCategoryMenuOpen] = useState<boolean>(false);
+  const [categoryInput, setCategoryInput] = useState<string>('');
+  const [suggestionsOpen, setSuggestionsOpen] = useState<boolean>(false);
+  const [newCategoryIsDaily, setNewCategoryIsDaily] = useState<number | null>(
+    null
+  );
+  const [countInput, setCountInput] = useState<string>('1');
+
   const [nameError, setNameError] = useState<string | null>(null);
   const [contentError, setContentError] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [dailyChoiceError, setDailyChoiceError] = useState<string | null>(null);
+  const [countError, setCountError] = useState<string | null>(null);
+
+  const trimmedCategory = categoryInput.trim();
+  const normalizedCategoryInput = useMemo(
+    () => normalizeArabicText(trimmedCategory),
+    [trimmedCategory]
+  );
+
+  const matchedCategory = useMemo(() => {
+    if (normalizedCategoryInput.length === 0) {
+      return null;
+    }
+    return (
+      categories.find(
+        (cat) => normalizeArabicText(cat.name) === normalizedCategoryInput
+      ) ?? null
+    );
+  }, [categories, normalizedCategoryInput]);
+
+  const filteredSuggestions = useMemo(() => {
+    if (normalizedCategoryInput.length === 0) {
+      return categories;
+    }
+    return categories.filter((cat) =>
+      normalizeArabicText(cat.name).includes(normalizedCategoryInput)
+    );
+  }, [categories, normalizedCategoryInput]);
+
+  const isNewCategory =
+    trimmedCategory.length > 0 && matchedCategory === null;
+
+  const effectiveIsDaily = matchedCategory
+    ? matchedCategory.is_daily === 1
+    : isNewCategory && newCategoryIsDaily === 1;
+
+  const parsedCount = useMemo(() => {
+    const num = Number.parseInt(countInput, 10);
+    return Number.isFinite(num) ? num : 0;
+  }, [countInput]);
 
   const resetForm = useCallback(() => {
     setName('');
     setContent('');
-    setSource('');
-    setSelectedCategory(defaultCategory);
-    setCategoryMenuOpen(false);
+    setCategoryInput('');
+    setSuggestionsOpen(false);
+    setNewCategoryIsDaily(null);
+    setCountInput('1');
     setNameError(null);
     setContentError(null);
-  }, [defaultCategory]);
+    setCategoryError(null);
+    setDailyChoiceError(null);
+    setCountError(null);
+  }, []);
 
   useEffect(() => {
     if (visible) {
@@ -105,9 +144,27 @@ export function AddZikrModal({
     onClose();
   }, [onClose, resetForm]);
 
-  const handleSelectCategory = useCallback((cat: string) => {
-    setSelectedCategory(cat);
-    setCategoryMenuOpen(false);
+  const handleSelectSuggestion = useCallback((cat: CategoryRow) => {
+    setCategoryInput(cat.name);
+    setSuggestionsOpen(false);
+    setCategoryError(null);
+    setDailyChoiceError(null);
+    setNewCategoryIsDaily(null);
+  }, []);
+
+  const handleStepCount = useCallback((delta: number) => {
+    setCountInput((prev) => {
+      const current = Number.parseInt(prev, 10);
+      const base = Number.isFinite(current) && current > 0 ? current : 1;
+      const next = Math.max(1, base + delta);
+      return String(next);
+    });
+    setCountError(null);
+  }, []);
+
+  const handleSelectPresetCount = useCallback((preset: number) => {
+    setCountInput(String(preset));
+    setCountError(null);
   }, []);
 
   const handleSubmit = useCallback(() => {
@@ -129,6 +186,33 @@ export function AddZikrModal({
       setContentError(null);
     }
 
+    if (trimmedCategory.length === 0) {
+      setCategoryError('يرجى إدخال اسم القسم أو اختياره');
+      hasError = true;
+    } else {
+      setCategoryError(null);
+    }
+
+    if (isNewCategory && newCategoryIsDaily === null) {
+      setDailyChoiceError('يرجى تحديد نوع القسم (يومي أم عام)');
+      hasError = true;
+    } else {
+      setDailyChoiceError(null);
+    }
+
+    let finalCount = 1;
+    if (effectiveIsDaily) {
+      if (!Number.isInteger(parsedCount) || parsedCount < 1) {
+        setCountError('يرجى إدخال عدد صحيح أكبر من ٠');
+        hasError = true;
+      } else {
+        setCountError(null);
+        finalCount = parsedCount;
+      }
+    } else {
+      setCountError(null);
+    }
+
     if (hasError) {
       return;
     }
@@ -136,12 +220,25 @@ export function AddZikrModal({
     onSave({
       title: trimmedName,
       text: trimmedContent,
-      virtue: source.trim().length > 0 ? source.trim() : null,
-      category: selectedCategory,
-      count: 1,
+      category: matchedCategory ? matchedCategory.name : trimmedCategory,
+      count: finalCount,
+      is_daily: matchedCategory
+        ? matchedCategory.is_daily
+        : (newCategoryIsDaily ?? 0),
     });
     resetForm();
-  }, [content, name, onSave, resetForm, selectedCategory, source]);
+  }, [
+    content,
+    effectiveIsDaily,
+    isNewCategory,
+    matchedCategory,
+    name,
+    newCategoryIsDaily,
+    onSave,
+    parsedCount,
+    resetForm,
+    trimmedCategory,
+  ]);
 
   return (
     <Modal
@@ -257,116 +354,343 @@ export function AddZikrModal({
                   ) : null}
                 </View>
 
-                {/* Optional Source Field */}
+                {/* Category Autocomplete */}
                 <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, colorStyles.fieldLabel]}>
-                    {'المصدر '}
-                    <Text
-                      style={[styles.optionalLabel, colorStyles.optionalLabel]}
-                    >
-                      (اختياري)
+                  <View style={styles.fieldLabelRow}>
+                    <Text style={[styles.fieldLabel, colorStyles.fieldLabel]}>
+                      القسم
                     </Text>
-                  </Text>
-                  <TextInput
-                    value={source}
-                    onChangeText={setSource}
-                    placeholder="مثال: رواه البخاري"
-                    placeholderTextColor={colors.textMuted}
-                    style={[styles.textInput, colorStyles.input]}
-                    textAlign="right"
-                    returnKeyType="done"
-                    accessibilityLabel="المصدر (اختياري)"
-                  />
-                </View>
+                    {matchedCategory ? (
+                      <View
+                        style={[
+                          styles.statusPill,
+                          colorStyles.existingCategoryPill,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.statusPillText,
+                            colorStyles.existingCategoryPillText,
+                          ]}
+                        >
+                          {matchedCategory.is_daily === 1
+                            ? 'قسم يومي'
+                            : 'قسم عام'}
+                        </Text>
+                      </View>
+                    ) : isNewCategory ? (
+                      <View
+                        style={[styles.statusPill, colorStyles.newCategoryPill]}
+                      >
+                        <Text
+                          style={[
+                            styles.statusPillText,
+                            colorStyles.newCategoryPillText,
+                          ]}
+                        >
+                          قسم جديد
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
 
-                {/* Category Selector */}
-                <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, colorStyles.fieldLabel]}>
-                    القسم
-                  </Text>
-                  <TouchableOpacity
-                    onPress={() => setCategoryMenuOpen((prev) => !prev)}
-                    activeOpacity={0.8}
+                  <View
                     style={[
-                      styles.selectTrigger,
+                      styles.autocompleteBox,
                       colorStyles.input,
-                      categoryMenuOpen ? colorStyles.inputFocused : null,
+                      suggestionsOpen ? colorStyles.inputFocused : null,
+                      categoryError ? colorStyles.inputError : null,
                     ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`القسم: ${selectedCategory}`}
                   >
-                    <Text
+                    <TextInput
+                      value={categoryInput}
+                      onChangeText={(val) => {
+                        setCategoryInput(val);
+                        setSuggestionsOpen(true);
+                        if (categoryError && val.trim().length > 0) {
+                          setCategoryError(null);
+                        }
+                      }}
+                      onFocus={() => setSuggestionsOpen(true)}
+                      placeholder="اكتب اسم القسم أو اختر من القائمة..."
+                      placeholderTextColor={colors.textMuted}
                       style={[
-                        styles.selectValueText,
+                        styles.autocompleteInput,
                         colorStyles.selectValueText,
                       ]}
-                      numberOfLines={1}
+                      textAlign="right"
+                      accessibilityLabel="القسم"
+                    />
+                    <TouchableOpacity
+                      onPress={() => setSuggestionsOpen((prev) => !prev)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="عرض أو إخفاء قائمة الأقسام"
                     >
-                      {selectedCategory}
-                    </Text>
-                    {categoryMenuOpen ? (
-                      <CaretUp
-                        size={18}
-                        weight="bold"
-                        color={colors.textMuted}
-                      />
-                    ) : (
-                      <CaretDown
-                        size={18}
-                        weight="bold"
-                        color={colors.textMuted}
-                      />
-                    )}
-                  </TouchableOpacity>
+                      {suggestionsOpen ? (
+                        <CaretUp
+                          size={18}
+                          weight="bold"
+                          color={colors.textMuted}
+                        />
+                      ) : (
+                        <CaretDown
+                          size={18}
+                          weight="bold"
+                          color={colors.textMuted}
+                        />
+                      )}
+                    </TouchableOpacity>
+                  </View>
 
-                  {categoryMenuOpen ? (
+                  {categoryError ? (
+                    <Text style={[styles.errorText, colorStyles.errorText]}>
+                      {categoryError}
+                    </Text>
+                  ) : null}
+
+                  {suggestionsOpen && filteredSuggestions.length > 0 ? (
                     <View
                       style={[styles.categoryMenu, colorStyles.categoryMenu]}
                     >
-                      {categoryOptions.map((cat, index) => {
-                        const isSelected = cat === selectedCategory;
-                        const isLast = index === categoryOptions.length - 1;
+                      <ScrollView
+                        style={styles.suggestionsScroll}
+                        nestedScrollEnabled
+                        keyboardShouldPersistTaps="handled"
+                      >
+                        {filteredSuggestions.map((cat, index) => {
+                          const isSelected =
+                            matchedCategory?.category_id === cat.category_id;
+                          const isLast =
+                            index === filteredSuggestions.length - 1;
+                          return (
+                            <TouchableOpacity
+                              key={cat.category_id}
+                              onPress={() => handleSelectSuggestion(cat)}
+                              activeOpacity={0.75}
+                              style={[
+                                styles.categoryOption,
+                                !isLast && [
+                                  styles.categoryOptionBorder,
+                                  colorStyles.categoryOptionBorder,
+                                ],
+                                isSelected && colorStyles.categoryOptionSelected,
+                              ]}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: isSelected }}
+                            >
+                              <View style={styles.suggestionLabelGroup}>
+                                <Text
+                                  style={[
+                                    styles.categoryOptionText,
+                                    colorStyles.categoryOptionText,
+                                    isSelected &&
+                                      colorStyles.categoryOptionTextSelected,
+                                  ]}
+                                >
+                                  {cat.name}
+                                </Text>
+                                <Text
+                                  style={[
+                                    styles.suggestionMetaText,
+                                    colorStyles.optionalLabel,
+                                  ]}
+                                >
+                                  {cat.is_daily === 1 ? 'يومي' : 'عام'}
+                                </Text>
+                              </View>
+                              {isSelected ? (
+                                <Check
+                                  size={16}
+                                  weight="bold"
+                                  color={
+                                    isDark ? colors.primaryLight : colors.primary
+                                  }
+                                />
+                              ) : null}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                  ) : null}
+                </View>
+
+                {/* New Category: Daily vs General selection */}
+                {isNewCategory ? (
+                  <View style={styles.fieldGroup}>
+                    <Text style={[styles.fieldLabel, colorStyles.fieldLabel]}>
+                      نوع القسم الجديد
+                    </Text>
+                    <View style={styles.dailyOptionsRow}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setNewCategoryIsDaily(1);
+                          setDailyChoiceError(null);
+                        }}
+                        activeOpacity={0.8}
+                        style={[
+                          styles.dailyOptionPill,
+                          colorStyles.choicePill,
+                          newCategoryIsDaily === 1 &&
+                            colorStyles.choicePillSelected,
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityState={{
+                          selected: newCategoryIsDaily === 1,
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.dailyOptionTitle,
+                            colorStyles.choiceTitle,
+                            newCategoryIsDaily === 1 &&
+                              colorStyles.choiceTitleSelected,
+                          ]}
+                        >
+                          يومي
+                        </Text>
+                        <Text
+                          style={[
+                            styles.dailyOptionSubtitle,
+                            colorStyles.optionalLabel,
+                          ]}
+                        >
+                          يتجدد كل يوم
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => {
+                          setNewCategoryIsDaily(0);
+                          setDailyChoiceError(null);
+                          setCountError(null);
+                        }}
+                        activeOpacity={0.8}
+                        style={[
+                          styles.dailyOptionPill,
+                          colorStyles.choicePill,
+                          newCategoryIsDaily === 0 &&
+                            colorStyles.choicePillSelected,
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityState={{
+                          selected: newCategoryIsDaily === 0,
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.dailyOptionTitle,
+                            colorStyles.choiceTitle,
+                            newCategoryIsDaily === 0 &&
+                              colorStyles.choiceTitleSelected,
+                          ]}
+                        >
+                          عام
+                        </Text>
+                        <Text
+                          style={[
+                            styles.dailyOptionSubtitle,
+                            colorStyles.optionalLabel,
+                          ]}
+                        >
+                          تقدم دائم
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    {dailyChoiceError ? (
+                      <Text style={[styles.errorText, colorStyles.errorText]}>
+                        {dailyChoiceError}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {/* Count selector when category is daily */}
+                {effectiveIsDaily ? (
+                  <View style={styles.fieldGroup}>
+                    <Text style={[styles.fieldLabel, colorStyles.fieldLabel]}>
+                      العدد المطلوب يومياً
+                    </Text>
+
+                    <View style={styles.countStepperRow}>
+                      <TouchableOpacity
+                        onPress={() => handleStepCount(-1)}
+                        activeOpacity={0.8}
+                        style={[styles.stepperButton, colorStyles.choicePill]}
+                        accessibilityRole="button"
+                        accessibilityLabel="إنقاص العدد"
+                      >
+                        <Minus size={18} weight="bold" color={colors.text} />
+                      </TouchableOpacity>
+
+                      <TextInput
+                        value={countInput}
+                        onChangeText={(val) => {
+                          const digitsOnly = val.replace(/[^0-9]/g, '');
+                          setCountInput(digitsOnly);
+                          setCountError(null);
+                        }}
+                        keyboardType="number-pad"
+                        placeholder="1"
+                        placeholderTextColor={colors.textMuted}
+                        style={[
+                          styles.countInput,
+                          colorStyles.input,
+                          countError ? colorStyles.inputError : null,
+                        ]}
+                        textAlign="center"
+                        accessibilityLabel="العدد المطلوب يومياً"
+                      />
+
+                      <TouchableOpacity
+                        onPress={() => handleStepCount(1)}
+                        activeOpacity={0.8}
+                        style={[styles.stepperButton, colorStyles.choicePill]}
+                        accessibilityRole="button"
+                        accessibilityLabel="زيادة العدد"
+                      >
+                        <Plus size={18} weight="bold" color={colors.text} />
+                      </TouchableOpacity>
+                    </View>
+
+                    <View style={styles.presetsRow}>
+                      {COUNT_PRESETS.map((preset) => {
+                        const isSelected = parsedCount === preset;
                         return (
                           <TouchableOpacity
-                            key={cat}
-                            onPress={() => handleSelectCategory(cat)}
-                            activeOpacity={0.75}
+                            key={preset}
+                            onPress={() => handleSelectPresetCount(preset)}
+                            activeOpacity={0.8}
                             style={[
-                              styles.categoryOption,
-                              !isLast && [
-                                styles.categoryOptionBorder,
-                                colorStyles.categoryOptionBorder,
-                              ],
-                              isSelected && colorStyles.categoryOptionSelected,
+                              styles.presetChip,
+                              colorStyles.choicePill,
+                              isSelected && colorStyles.choicePillSelected,
                             ]}
                             accessibilityRole="button"
                             accessibilityState={{ selected: isSelected }}
                           >
                             <Text
                               style={[
-                                styles.categoryOptionText,
-                                colorStyles.categoryOptionText,
-                                isSelected &&
-                                  colorStyles.categoryOptionTextSelected,
+                                styles.presetChipText,
+                                colorStyles.choiceTitle,
+                                isSelected && colorStyles.choiceTitleSelected,
                               ]}
                             >
-                              {cat}
+                              {toArabicDigits(preset)}
                             </Text>
-                            {isSelected ? (
-                              <Check
-                                size={16}
-                                weight="bold"
-                                color={
-                                  isDark ? colors.primaryLight : colors.primary
-                                }
-                              />
-                            ) : null}
                           </TouchableOpacity>
                         );
                       })}
                     </View>
-                  ) : null}
-                </View>
+
+                    {countError ? (
+                      <Text style={[styles.errorText, colorStyles.errorText]}>
+                        {countError}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
 
                 {/* Action Buttons */}
                 <View style={styles.actionsRow}>
@@ -419,6 +743,8 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
     ? colors.textMuted
     : PALETTE_ON_SURFACE_SECONDARY;
   const primaryContainer = isDark ? '#172C22' : PALETTE_PRIMARY_CONTAINER;
+  const accentContainer = isDark ? '#2B2313' : PALETTE_ACCENT_CONTAINER;
+  const onAccentContainer = isDark ? colors.gold : PALETTE_ON_ACCENT_CONTAINER;
 
   return StyleSheet.create({
     backdrop: {
@@ -458,6 +784,18 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
     selectValueText: {
       color: colors.text,
     },
+    existingCategoryPill: {
+      backgroundColor: primaryContainer,
+    },
+    existingCategoryPillText: {
+      color: accentPrimary,
+    },
+    newCategoryPill: {
+      backgroundColor: accentContainer,
+    },
+    newCategoryPillText: {
+      color: onAccentContainer,
+    },
     categoryMenu: {
       backgroundColor: colors.background,
       borderColor: colors.border,
@@ -472,6 +810,20 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
       color: colors.text,
     },
     categoryOptionTextSelected: {
+      color: accentPrimary,
+    },
+    choicePill: {
+      backgroundColor: colors.background,
+      borderColor: colors.border,
+    },
+    choicePillSelected: {
+      backgroundColor: primaryContainer,
+      borderColor: accentPrimary,
+    },
+    choiceTitle: {
+      color: colors.text,
+    },
+    choiceTitleSelected: {
       color: accentPrimary,
     },
     saveButton: {
@@ -538,15 +890,29 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   fieldGroup: {
-    gap: 4,
+    gap: 6,
+  },
+  fieldLabelRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   fieldLabel: {
     ...typography.labelMd,
     textAlign: 'right',
     writingDirection: 'rtl',
   },
-  optionalLabel: {
-    ...typography.bodyMd,
+  statusPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  statusPillText: {
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 11,
+    writingDirection: 'rtl',
   },
   textInput: {
     borderWidth: 1,
@@ -568,30 +934,32 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     writingDirection: 'rtl',
   },
-  selectTrigger: {
+  autocompleteBox: {
     direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
     gap: 8,
   },
-  selectValueText: {
+  autocompleteInput: {
     flex: 1,
     fontFamily: fontFamilies.tajawalRegular,
     fontSize: 15,
     lineHeight: 22,
-    textAlign: 'right',
+    paddingVertical: 2,
     writingDirection: 'rtl',
   },
   categoryMenu: {
-    marginTop: 4,
+    marginTop: 2,
     borderWidth: 1,
     borderRadius: 12,
     overflow: 'hidden',
+  },
+  suggestionsScroll: {
+    maxHeight: 168,
   },
   categoryOption: {
     direction: 'rtl',
@@ -602,6 +970,13 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     gap: 8,
   },
+  suggestionLabelGroup: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+  },
   categoryOptionBorder: {
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -611,6 +986,79 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     textAlign: 'right',
     writingDirection: 'rtl',
+  },
+  suggestionMetaText: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 11,
+    writingDirection: 'rtl',
+  },
+  dailyOptionsRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    gap: 8,
+  },
+  dailyOptionPill: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    gap: 2,
+  },
+  dailyOptionTitle: {
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 14,
+    writingDirection: 'rtl',
+  },
+  dailyOptionSubtitle: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 11,
+    writingDirection: 'rtl',
+  },
+  countStepperRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  stepperButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countInput: {
+    flex: 1,
+    height: 44,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  presetsRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  presetChip: {
+    minWidth: 48,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetChipText: {
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
   },
   actionsRow: {
     direction: 'rtl',

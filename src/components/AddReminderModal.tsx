@@ -130,7 +130,7 @@ export function AddReminderModal({
         name: string | null;
         content: string;
       }>(
-        'SELECT a.azkar_id, d.name, d.content FROM azkar a JOIN azkar_description d ON a.azkar_id = d.azkar_id WHERE d.language = 0 ORDER BY a.azkar_id ASC LIMIT 12'
+        'SELECT a.azkar_id, a.name, d.content FROM azkar a JOIN azkar_description d ON a.azkar_id = d.azkar_id WHERE d.language = 0 ORDER BY a.azkar_id ASC LIMIT 12'
       );
       if (rows.length > 0) {
         return rows.map((row) => ({

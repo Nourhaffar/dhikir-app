@@ -25,10 +25,8 @@ import { toArabicDigits } from '../utils/arabicDigits';
 export type Azkar = {
   azkar_id: number;
   category_id?: number;
-  count: number;
-  is_daily?: number;
-  checked?: number | boolean;
-  current_progress?: number;
+  target_count: number | null;
+  is_daily: number;
   content: string;
   name?: string | null;
 };
@@ -39,6 +37,7 @@ export interface AzkarCardProps {
   virtue?: string;
   target: number;
   current: number;
+  showCounter?: boolean;
   onTap: () => void;
 }
 
@@ -48,6 +47,7 @@ function AzkarCardComponent({
   virtue,
   target,
   current,
+  showCounter = true,
   onTap,
 }: AzkarCardProps) {
   const { colors, mode } = useTheme();
@@ -60,10 +60,11 @@ function AzkarCardComponent({
 
   const scale = useSharedValue(1);
   const checkScale = useSharedValue(1);
-  const isCompleted = current >= target;
+  const isCompleted = showCounter && current >= target;
   const prevCompletedRef = useRef<boolean>(isCompleted);
   const hasTitle = Boolean(title && title.trim().length > 0);
   const hasVirtue = Boolean(virtue && virtue.trim().length > 0);
+  const showFooter = hasVirtue || showCounter;
   const countLabel = `${toArabicDigits(current)} / ${toArabicDigits(target)}`;
 
   useEffect(() => {
@@ -85,7 +86,7 @@ function AzkarCardComponent({
   }));
 
   const handlePress = useCallback(() => {
-    if (isCompleted) {
+    if (!showCounter || isCompleted) {
       return;
     }
 
@@ -100,30 +101,19 @@ function AzkarCardComponent({
     );
 
     onTap();
-  }, [hapticsEnabled, isCompleted, onTap, scale]);
+  }, [hapticsEnabled, isCompleted, onTap, scale, showCounter]);
 
-  return (
-    <Animated.View
-      entering={FadeInDown.duration(300).withInitialValues({
-        transform: [{ translateY: 12 }],
-      })}
-      style={[styles.animatedWrapper, cardAnimatedStyle]}
-    >
-      <Pressable
-        onPress={handlePress}
-        disabled={isCompleted}
-        style={[styles.card, colorStyles.card]}
-        accessibilityRole="button"
-        accessibilityState={{ disabled: isCompleted }}
-      >
-        {hasTitle ? (
-          <Text style={[styles.azkarTitle, colorStyles.azkarTitle]}>
-            {title}
-          </Text>
-        ) : null}
+  const cardContent = (
+    <>
+      {hasTitle ? (
+        <Text style={[styles.azkarTitle, colorStyles.azkarTitle]}>
+          {title}
+        </Text>
+      ) : null}
 
-        <Text style={[styles.azkarText, colorStyles.azkarText]}>{text}</Text>
+      <Text style={[styles.azkarText, colorStyles.azkarText]}>{text}</Text>
 
+      {showFooter ? (
         <View
           style={[
             styles.footerRow,
@@ -137,43 +127,68 @@ function AzkarCardComponent({
             </Text>
           ) : null}
 
-          <Animated.View style={checkAnimatedStyle}>
-            <TouchableOpacity
-              onPress={handlePress}
-              disabled={isCompleted}
-              activeOpacity={0.85}
-              style={[
-                styles.counterButton,
-                colorStyles.counterButton,
-                isCompleted && colorStyles.counterButtonCompleted,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={
-                isCompleted ? 'مكتمل' : `${current} من ${target}`
-              }
-              accessibilityState={{ disabled: isCompleted }}
-            >
-              {isCompleted ? (
-                <CheckCircle
-                  size={16}
-                  weight="fill"
-                  color={isDark ? colors.gold : PALETTE_ON_ACCENT_CONTAINER}
-                />
-              ) : null}
-              <Text
+          {showCounter ? (
+            <Animated.View style={checkAnimatedStyle}>
+              <TouchableOpacity
+                onPress={handlePress}
+                disabled={isCompleted}
+                activeOpacity={0.85}
                 style={[
-                  styles.counterText,
-                  colorStyles.counterText,
-                  isCompleted && colorStyles.counterTextCompleted,
+                  styles.counterButton,
+                  colorStyles.counterButton,
+                  isCompleted && colorStyles.counterButtonCompleted,
                 ]}
-                numberOfLines={1}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isCompleted ? 'مكتمل' : `${current} من ${target}`
+                }
+                accessibilityState={{ disabled: isCompleted }}
               >
-                {countLabel}
-              </Text>
-            </TouchableOpacity>
-          </Animated.View>
+                {isCompleted ? (
+                  <CheckCircle
+                    size={16}
+                    weight="fill"
+                    color={isDark ? colors.gold : PALETTE_ON_ACCENT_CONTAINER}
+                  />
+                ) : null}
+                <Text
+                  style={[
+                    styles.counterText,
+                    colorStyles.counterText,
+                    isCompleted && colorStyles.counterTextCompleted,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {countLabel}
+                </Text>
+              </TouchableOpacity>
+            </Animated.View>
+          ) : null}
         </View>
-      </Pressable>
+      ) : null}
+    </>
+  );
+
+  return (
+    <Animated.View
+      entering={FadeInDown.duration(300).withInitialValues({
+        transform: [{ translateY: 12 }],
+      })}
+      style={[styles.animatedWrapper, cardAnimatedStyle]}
+    >
+      {showCounter ? (
+        <Pressable
+          onPress={handlePress}
+          disabled={isCompleted}
+          style={[styles.card, colorStyles.card]}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: isCompleted }}
+        >
+          {cardContent}
+        </Pressable>
+      ) : (
+        <View style={[styles.card, colorStyles.card]}>{cardContent}</View>
+      )}
     </Animated.View>
   );
 }

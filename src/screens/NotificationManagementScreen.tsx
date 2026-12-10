@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
-  Pressable,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -10,88 +10,81 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import {
   ArrowRight,
-  Bed,
+  BellRinging,
+  CalendarBlank,
   MapPin,
-  MoonStars,
   Plus,
-  Sparkle,
-  Sun,
+  Repeat,
+  SpeakerHigh,
+  Trash,
+  Vibrate,
   type Icon as PhosphorIcon,
 } from 'phosphor-react-native';
-import AddReminderModal from '../components/AddReminderModal';
+import { db } from '../db/database';
+import type { SettingsStackParamList } from '../navigation/types';
 import {
-  type NewReminderInput,
-  type ReminderFrequency,
-  type ReminderIconType,
-  type ReminderItem,
-  type ReminderTone,
-  useReminders,
-} from '../store/useReminders';
+  NotificationService,
+  REMINDER_IDENTIFIERS,
+} from '../services/NotificationService';
 import { useSettings } from '../store/useSettings';
 import type { ThemeColors } from '../theme/colors';
 import { useTheme } from '../theme/ThemeProvider';
 import { fontFamilies, typography } from '../theme/typography';
 import { toArabicDigits } from '../utils/arabicDigits';
 
+interface ActiveNotificationRow {
+  notification_id: number;
+  azkar_id: number;
+  notification_type: number;
+  status: number;
+  zikr_name: string | null;
+  zikr_content: string | null;
+}
+
 const PALETTE_PRIMARY_CONTAINER = '#E6F0EA';
-const PALETTE_ACCENT_CONTAINER = '#FFEFCE';
-const PALETTE_ON_ACCENT_CONTAINER = '#3D2E00';
-const PALETTE_SURFACE_MUTED = '#F4F0E8';
 const PALETTE_ON_SURFACE_SECONDARY = '#484741';
 
-function getReminderIcon(iconType: ReminderIconType): PhosphorIcon {
-  switch (iconType) {
-    case 'sun':
-      return Sun;
-    case 'moon':
-      return MoonStars;
-    case 'bedtime':
-      return Bed;
-    case 'location':
+const ISTIGFAR_REMINDER_TITLE = 'حان وقت الاستغفار';
+const ISTIGFAR_REMINDER_BODY =
+  'أَسْتَغْفِرُ اللَّهَ الْعَظِيمَ وَأَتُوبُ إِلَيْهِ - رطّب لسانك بذكر الله.';
+
+function parseTimeParts(timeStr: string): { hour: number; minute: number } {
+  const [hRaw, mRaw] = timeStr.split(':');
+  const hour = Number(hRaw);
+  const minute = Number(mRaw);
+  return {
+    hour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 9,
+    minute: Number.isInteger(minute) && minute >= 0 && minute <= 59 ? minute : 0,
+  };
+}
+
+function getNotificationTypeLabel(typeCode: number): string {
+  switch (typeCode) {
+    case 2:
+      return 'تذكير محدد';
+    case 3:
+      return 'تذكير حسب المكان';
+    case 1:
+    default:
+      return 'تذكير دوري';
+  }
+}
+
+function getNotificationTypeIcon(typeCode: number): PhosphorIcon {
+  switch (typeCode) {
+    case 2:
+      return CalendarBlank;
+    case 3:
       return MapPin;
-    case 'sparkles':
-    case 'spa':
+    case 1:
     default:
-      return Sparkle;
+      return Repeat;
   }
-}
-
-function getFrequencyLabel(frequency: ReminderFrequency): string {
-  switch (frequency) {
-    case 'hourly':
-      return 'كل ساعة';
-    case '3hours':
-      return 'كل ٣ ساعات';
-    case 'friday':
-      return 'كل جمعة';
-    case 'daily':
-    default:
-      return 'يومياً';
-  }
-}
-
-function formatArabicTime12h(time24: string, padHour = true): string {
-  const [hRaw, mRaw] = time24.split(':');
-  const h = Number(hRaw);
-  const m = Number(mRaw);
-  const hour24 = Number.isInteger(h) && h >= 0 && h <= 23 ? h : 12;
-  const minute = Number.isInteger(m) && m >= 0 && m <= 59 ? m : 0;
-  const period = hour24 >= 12 ? 'م' : 'ص';
-  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  const hourText = padHour ? String(hour12).padStart(2, '0') : String(hour12);
-  const minText = String(minute).padStart(2, '0');
-  return `${toArabicDigits(`${hourText}:${minText}`)} ${period}`;
-}
-
-function formatReminderSchedule(item: ReminderItem): string {
-  if (item.trigger_type === 'address') {
-    return `عند الوصول • ${item.address ?? 'الموقع المحدد'}`;
-  }
-  return `${getFrequencyLabel(item.frequency)} • ${formatArabicTime12h(item.time)}`;
 }
 
 function formatActiveCountLabel(count: number): string {
@@ -103,47 +96,6 @@ function formatActiveCountLabel(count: number): string {
   return `${ar} تذكيراً`;
 }
 
-function formatTotalAlertsLabel(count: number): string {
-  const ar = toArabicDigits(count);
-  if (count === 1) return 'تنبيه واحد';
-  if (count === 2) return 'تنبيهان';
-  if (count <= 10) return `${ar} تنبيهات`;
-  return `${ar} تنبيهاً`;
-}
-
-function getNextReminderSummary(reminders: ReminderItem[]): string {
-  const activeTimeReminders = reminders.filter(
-    (r) => r.enabled && r.trigger_type === 'time'
-  );
-  if (activeTimeReminders.length === 0) {
-    const activeAddress = reminders.find(
-      (r) => r.enabled && r.trigger_type === 'address'
-    );
-    if (activeAddress) {
-      return activeAddress.address ?? activeAddress.title;
-    }
-    return 'لا يوجد تذكير نشط';
-  }
-
-  const now = new Date();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-  const withMinutes = activeTimeReminders
-    .map((item) => {
-      const [hRaw, mRaw] = item.time.split(':');
-      const total = Number(hRaw) * 60 + Number(mRaw);
-      const delta = Number.isFinite(total)
-        ? (total - currentMinutes + 1440) % 1440
-        : 1440;
-      return { item, delta: delta === 0 ? 1440 : delta };
-    })
-    .sort((a, b) => a.delta - b.delta);
-
-  const next = withMinutes[0]?.item ?? activeTimeReminders[0];
-  const shortTitle = next.title.replace('أذكار ', '').replace('تذكير ', '');
-  return `${formatArabicTime12h(next.time, false)} • ${shortTitle}`;
-}
-
 export function NotificationManagementScreen() {
   const { colors, mode } = useTheme();
   const isDark = mode === 'dark';
@@ -152,24 +104,51 @@ export function NotificationManagementScreen() {
     [colors, isDark]
   );
 
-  const navigation = useNavigation();
-  const vibrationEnabled = useSettings((state) => state.haptics === 'true');
+  const navigation =
+    useNavigation<NativeStackNavigationProp<SettingsStackParamList>>();
 
-  const reminders = useReminders((state) => state.reminders);
-  const addReminder = useReminders((state) => state.addReminder);
-  const toggleReminder = useReminders((state) => state.toggleReminder);
-  const deleteReminder = useReminders((state) => state.deleteReminder);
-
-  const [addModalVisible, setAddModalVisible] = useState<boolean>(false);
-
-  const activeCount = useMemo(
-    () => reminders.filter((item) => item.enabled).length,
-    [reminders]
+  const haptics = useSettings((state) => state.haptics);
+  const istigfarReminder = useSettings((state) => state.istigfarReminder);
+  const soundEnabled = useSettings((state) => state.soundEnabled);
+  const istigfarReminderTime = useSettings(
+    (state) => state.istigfarReminderTime
   );
+  const setSetting = useSettings((state) => state.setSetting);
 
-  const nextReminderText = useMemo(
-    () => getNextReminderSummary(reminders),
-    [reminders]
+  const remindersEnabled = istigfarReminder === 'true';
+  const vibrationEnabled = haptics === 'true';
+  const isSoundEnabled = soundEnabled === 'true';
+
+  const [activeNotifications, setActiveNotifications] = useState<
+    ActiveNotificationRow[]
+  >([]);
+
+  const refreshActiveNotifications = useCallback(() => {
+    try {
+      const rows = db.getAllSync<ActiveNotificationRow>(
+        `SELECT n.notification_id,
+                n.azkar_id,
+                n.notification_type,
+                n.status,
+                a.name AS zikr_name,
+                d.content AS zikr_content
+         FROM notification n
+         LEFT JOIN azkar a ON n.azkar_id = a.azkar_id
+         LEFT JOIN azkar_description d
+           ON n.azkar_id = d.azkar_id AND d.language = 0
+         WHERE n.status = 1
+         ORDER BY n.notification_id DESC`
+      );
+      setActiveNotifications(rows);
+    } catch {
+      setActiveNotifications([]);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshActiveNotifications();
+    }, [refreshActiveNotifications])
   );
 
   const triggerHaptic = useCallback(() => {
@@ -178,66 +157,107 @@ export function NotificationManagementScreen() {
     }
   }, [vibrationEnabled]);
 
-  const handleToggle = useCallback(
-    (id: number) => {
-      triggerHaptic();
-      toggleReminder(id);
+  const scheduleIstigfarNotification = useCallback(
+    async (timeStr: string, withSound: boolean): Promise<string | null> => {
+      const { hour, minute } = parseTimeParts(timeStr);
+      return NotificationService.scheduleNotification({
+        id: REMINDER_IDENTIFIERS.ISTIGFAR_DAILY,
+        title: ISTIGFAR_REMINDER_TITLE,
+        body: ISTIGFAR_REMINDER_BODY,
+        type: 'time',
+        trigger: { hour, minute, repeats: true },
+        sound: withSound,
+      });
     },
-    [toggleReminder, triggerHaptic]
+    []
   );
 
-  const handleSaveReminder = useCallback(
-    (input: NewReminderInput) => {
+  const handleToggleGlobalReminders = useCallback(
+    async (value: boolean) => {
       triggerHaptic();
-      addReminder(input);
-      setAddModalVisible(false);
+      setSetting('istigfarReminder', value ? 'true' : 'false');
+      if (value) {
+        const scheduledId = await scheduleIstigfarNotification(
+          istigfarReminderTime,
+          isSoundEnabled
+        );
+        if (!scheduledId && Platform.OS !== 'web') {
+          setSetting('istigfarReminder', 'false');
+        }
+      } else {
+        await NotificationService.cancelNotification(
+          REMINDER_IDENTIFIERS.ISTIGFAR_DAILY
+        );
+      }
     },
-    [addReminder, triggerHaptic]
+    [
+      isSoundEnabled,
+      istigfarReminderTime,
+      scheduleIstigfarNotification,
+      setSetting,
+      triggerHaptic,
+    ]
   );
 
-  const handleLongPressReminder = useCallback(
-    (item: ReminderItem) => {
+  const handleToggleVibration = useCallback(
+    (value: boolean) => {
+      if (value) {
+        void Haptics.selectionAsync();
+      }
+      setSetting('haptics', value ? 'true' : 'false');
+    },
+    [setSetting]
+  );
+
+  const handleToggleSound = useCallback(
+    async (value: boolean) => {
+      triggerHaptic();
+      setSetting('soundEnabled', value ? 'true' : 'false');
+      if (remindersEnabled) {
+        await scheduleIstigfarNotification(istigfarReminderTime, value);
+      }
+    },
+    [
+      istigfarReminderTime,
+      remindersEnabled,
+      scheduleIstigfarNotification,
+      setSetting,
+      triggerHaptic,
+    ]
+  );
+
+  const handleDeactivateNotification = useCallback(
+    (item: ActiveNotificationRow) => {
+      const displayName =
+        item.zikr_name?.trim() ||
+        item.zikr_content?.trim() ||
+        'هذا التذكير';
       Alert.alert(
-        'حذف التذكير',
-        `هل تريد حذف "${item.title}"؟`,
+        'إيقاف التذكير',
+        `هل تريد إيقاف تذكير "${displayName}"؟`,
         [
           { text: 'إلغاء', style: 'cancel' },
           {
-            text: 'حذف',
+            text: 'إيقاف',
             style: 'destructive',
             onPress: () => {
-              triggerHaptic();
-              deleteReminder(item.id);
+              void (async () => {
+                triggerHaptic();
+                db.runSync(
+                  'UPDATE notification SET status = 0 WHERE notification_id = ?',
+                  [item.notification_id]
+                );
+                await NotificationService.cancelNotification(
+                  `notif_${item.notification_id}`
+                );
+                refreshActiveNotifications();
+              })();
             },
           },
         ]
       );
     },
-    [deleteReminder, triggerHaptic]
-  );
-
-  const getToneStyle = useCallback(
-    (tone: ReminderTone) => {
-      switch (tone) {
-        case 'accent':
-          return {
-            container: colorStyles.iconBoxAccent,
-            iconColor: isDark ? colors.gold : PALETTE_ON_ACCENT_CONTAINER,
-          };
-        case 'muted':
-          return {
-            container: colorStyles.iconBoxMuted,
-            iconColor: isDark ? colors.textMuted : PALETTE_ON_SURFACE_SECONDARY,
-          };
-        case 'primary':
-        default:
-          return {
-            container: colorStyles.iconBoxPrimary,
-            iconColor: isDark ? colors.primaryLight : colors.primary,
-          };
-      }
-    },
-    [colorStyles, colors.gold, colors.primary, colors.primaryLight, colors.textMuted, isDark]
+    [refreshActiveNotifications, triggerHaptic]
   );
 
   return (
@@ -262,7 +282,7 @@ export function NotificationManagementScreen() {
           <TouchableOpacity
             onPress={() => {
               triggerHaptic();
-              setAddModalVisible(true);
+              navigation.navigate('AddNotification');
             }}
             activeOpacity={0.85}
             style={[styles.addButton, colorStyles.addButton]}
@@ -288,95 +308,203 @@ export function NotificationManagementScreen() {
               style={[styles.summaryValuePrimary, colorStyles.primaryText]}
               numberOfLines={1}
             >
-              {formatActiveCountLabel(activeCount)}
+              {formatActiveCountLabel(activeNotifications.length)}
             </Text>
           </View>
 
           <View style={[styles.summaryCard, colorStyles.card]}>
             <Text style={[styles.summaryLabel, colorStyles.mutedText]}>
-              التذكير القادم
+              حالة التنبيهات
             </Text>
             <Text
               style={[styles.summaryValueSecondary, colorStyles.titleText]}
               numberOfLines={1}
             >
-              {nextReminderText}
+              {remindersEnabled ? 'مفعّلة' : 'متوقفة'}
             </Text>
           </View>
         </View>
 
-        {/* Scheduled Reminders List */}
+        {/* Notification Toggles Section (moved from Settings) */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionHeading, colorStyles.sectionHeading]}>
+            التنبيهات والتفاعل
+          </Text>
+          <View style={[styles.cardGroup, colorStyles.card]}>
+            <View style={styles.toggleRow}>
+              <View style={styles.toggleLabelGroup}>
+                <BellRinging
+                  size={20}
+                  weight="duotone"
+                  color={remindersEnabled ? colors.primary : colors.textMuted}
+                />
+                <Text style={[styles.toggleLabel, colorStyles.titleText]}>
+                  تفعيل التذكيرات
+                </Text>
+              </View>
+              <Switch
+                value={remindersEnabled}
+                onValueChange={(value) => {
+                  void handleToggleGlobalReminders(value);
+                }}
+                trackColor={{ false: colors.border, true: colors.primary }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="تفعيل التذكيرات"
+              />
+            </View>
+
+            <View style={[styles.divider, colorStyles.divider]} />
+
+            <View style={styles.toggleRow}>
+              <View style={styles.toggleLabelGroup}>
+                <Vibrate
+                  size={20}
+                  weight="duotone"
+                  color={vibrationEnabled ? colors.primary : colors.textMuted}
+                />
+                <Text style={[styles.toggleLabel, colorStyles.titleText]}>
+                  الاهتزاز
+                </Text>
+              </View>
+              <Switch
+                value={vibrationEnabled}
+                onValueChange={handleToggleVibration}
+                trackColor={{ false: colors.border, true: colors.primary }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="الاهتزاز"
+              />
+            </View>
+
+            <View style={[styles.divider, colorStyles.divider]} />
+
+            <View style={styles.toggleRow}>
+              <View style={styles.toggleLabelGroup}>
+                <SpeakerHigh
+                  size={20}
+                  weight="duotone"
+                  color={isSoundEnabled ? colors.primary : colors.textMuted}
+                />
+                <Text style={[styles.toggleLabel, colorStyles.titleText]}>
+                  الإشعارات الصوتية
+                </Text>
+              </View>
+              <Switch
+                value={isSoundEnabled}
+                onValueChange={(value) => {
+                  void handleToggleSound(value);
+                }}
+                trackColor={{ false: colors.border, true: colors.primary }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="الإشعارات الصوتية"
+              />
+            </View>
+          </View>
+        </View>
+
+        {/* Custom Azkar Notifications (DB) */}
         <View style={styles.section}>
           <View style={styles.sectionHeaderRow}>
             <Text style={[styles.sectionHeading, colorStyles.sectionHeading]}>
-              التذكيرات المجدولة
+              تذكيرات الأذكار المخصصة
             </Text>
-            <Text style={[styles.sectionCount, colorStyles.mutedText]}>
-              {formatTotalAlertsLabel(reminders.length)}
-            </Text>
+            <TouchableOpacity
+              onPress={() => {
+                triggerHaptic();
+                navigation.navigate('AddNotification');
+              }}
+              activeOpacity={0.8}
+              style={[styles.inlineAddBtn, colorStyles.iconBoxPrimary]}
+              accessibilityRole="button"
+              accessibilityLabel="إضافة تذكير ذكر مخصص"
+            >
+              <Plus
+                size={14}
+                weight="bold"
+                color={isDark ? colors.primaryLight : colors.primary}
+              />
+              <Text style={[styles.inlineAddText, colorStyles.primaryText]}>
+                إضافة تذكير
+              </Text>
+            </TouchableOpacity>
           </View>
 
-          <View style={styles.list}>
-            {reminders.map((item) => {
-              const IconComponent = getReminderIcon(item.icon_type);
-              const toneStyle = getToneStyle(item.tone);
-              return (
-                <Pressable
-                  key={item.id}
-                  onLongPress={() => handleLongPressReminder(item)}
-                  style={({ pressed }) => [
-                    styles.reminderCard,
-                    colorStyles.card,
-                    pressed && styles.cardPressed,
-                  ]}
-                  accessibilityLabel={`${item.title}، ${formatReminderSchedule(item)}`}
-                >
-                  <View style={styles.reminderInfoGroup}>
-                    <View style={[styles.iconBox, toneStyle.container]}>
-                      <IconComponent
-                        size={22}
-                        weight="duotone"
-                        color={toneStyle.iconColor}
-                      />
-                    </View>
-                    <View style={styles.reminderTextGroup}>
-                      <Text
-                        style={[styles.reminderTitle, colorStyles.titleText]}
-                        numberOfLines={1}
-                      >
-                        {item.title}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.reminderSubtitle,
-                          colorStyles.mutedText,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {formatReminderSchedule(item)}
-                      </Text>
-                    </View>
-                  </View>
+          <View style={[styles.cardGroup, colorStyles.card]}>
+            {activeNotifications.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={[styles.emptyText, colorStyles.mutedText]}>
+                  لا توجد تذكيرات مخصصة نشطة حالياً. اضغط على "إضافة تذكير"
+                  لجدولة ذكر محدد.
+                </Text>
+              </View>
+            ) : (
+              activeNotifications.map((item, index) => {
+                const TypeIcon = getNotificationTypeIcon(
+                  item.notification_type
+                );
+                const zikrTitle =
+                  item.zikr_name?.trim() ||
+                  item.zikr_content?.trim() ||
+                  `ذكر رقم ${toArabicDigits(item.azkar_id)}`;
 
-                  <Switch
-                    value={item.enabled}
-                    onValueChange={() => handleToggle(item.id)}
-                    trackColor={{ false: colors.border, true: colors.primary }}
-                    thumbColor="#FFFFFF"
-                    accessibilityLabel={`تفعيل تذكير ${item.title}`}
-                  />
-                </Pressable>
-              );
-            })}
+                return (
+                  <React.Fragment key={item.notification_id}>
+                    {index > 0 ? (
+                      <View style={[styles.divider, colorStyles.divider]} />
+                    ) : null}
+                    <View style={styles.toggleRow}>
+                      <View style={styles.reminderInfoGroup}>
+                        <View
+                          style={[
+                            styles.smallIconBox,
+                            colorStyles.iconBoxPrimary,
+                          ]}
+                        >
+                          <TypeIcon
+                            size={18}
+                            weight="duotone"
+                            color={isDark ? colors.primaryLight : colors.primary}
+                          />
+                        </View>
+                        <View style={styles.reminderTextGroup}>
+                          <Text
+                            style={[styles.toggleLabel, colorStyles.titleText]}
+                            numberOfLines={1}
+                          >
+                            {zikrTitle}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reminderSubtitle,
+                              colorStyles.mutedText,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {getNotificationTypeLabel(item.notification_type)}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <TouchableOpacity
+                        onPress={() => handleDeactivateNotification(item)}
+                        hitSlop={8}
+                        style={[styles.deleteBtn, colorStyles.deleteBtn]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`إيقاف تذكير ${zikrTitle}`}
+                      >
+                        <Trash
+                          size={18}
+                          weight="regular"
+                          color={colors.danger}
+                        />
+                      </TouchableOpacity>
+                    </View>
+                  </React.Fragment>
+                );
+              })
+            )}
           </View>
         </View>
       </ScrollView>
-
-      <AddReminderModal
-        visible={addModalVisible}
-        onClose={() => setAddModalVisible(false)}
-        onSave={handleSaveReminder}
-      />
     </View>
   );
 }
@@ -385,9 +513,7 @@ export default NotificationManagementScreen;
 
 function makeColorStyles(colors: ThemeColors, isDark: boolean) {
   const accentPrimary = isDark ? colors.primaryLight : colors.primary;
-  const surfaceMuted = isDark ? '#1A2B23' : PALETTE_SURFACE_MUTED;
   const primaryContainer = isDark ? '#172C22' : PALETTE_PRIMARY_CONTAINER;
-  const accentContainer = isDark ? '#33290D' : PALETTE_ACCENT_CONTAINER;
   const sectionHeadingColor = isDark
     ? colors.textMuted
     : PALETTE_ON_SURFACE_SECONDARY;
@@ -412,6 +538,9 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
       borderColor: colors.border,
       shadowColor: colors.primary,
     },
+    divider: {
+      backgroundColor: colors.border,
+    },
     mutedText: {
       color: colors.textMuted,
     },
@@ -427,11 +556,8 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
     iconBoxPrimary: {
       backgroundColor: primaryContainer,
     },
-    iconBoxAccent: {
-      backgroundColor: accentContainer,
-    },
-    iconBoxMuted: {
-      backgroundColor: surfaceMuted,
+    deleteBtn: {
+      backgroundColor: isDark ? '#2B1618' : '#FEF2F2',
     },
   });
 }
@@ -528,30 +654,39 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     writingDirection: 'rtl',
   },
-  sectionCount: {
-    ...typography.labelSm,
-    fontVariant: ['tabular-nums'],
-    writingDirection: 'rtl',
-  },
-  list: {
-    gap: 12,
-  },
-  reminderCard: {
-    direction: 'rtl',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
+  cardGroup: {
     borderRadius: 16,
     borderWidth: 1,
-    padding: 16,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 10,
     elevation: 2,
+    overflow: 'hidden',
   },
-  cardPressed: {
-    opacity: 0.92,
+  divider: {
+    height: StyleSheet.hairlineWidth,
+  },
+  toggleRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 12,
+  },
+  toggleLabelGroup: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+  },
+  toggleLabel: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 16,
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
   reminderInfoGroup: {
     direction: 'rtl',
@@ -561,10 +696,10 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  iconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
+  smallIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -574,11 +709,6 @@ const styles = StyleSheet.create({
     gap: 3,
     minWidth: 0,
   },
-  reminderTitle: {
-    ...typography.headlineSm,
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
   reminderSubtitle: {
     fontFamily: fontFamilies.tajawalRegular,
     fontSize: 14,
@@ -586,5 +716,39 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     textAlign: 'right',
     writingDirection: 'rtl',
+  },
+  inlineAddBtn: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  inlineAddText: {
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 13,
+    writingDirection: 'rtl',
+  },
+  emptyBox: {
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+  emptyText: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 14,
+    lineHeight: 22,
+    textAlign: 'center',
+    writingDirection: 'rtl',
+  },
+  deleteBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
 });

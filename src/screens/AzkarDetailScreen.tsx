@@ -15,13 +15,13 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import { CaretRight } from 'phosphor-react-native';
 import { db } from '../db/database';
-import { useAzkarStore } from '../store/useAzkarStore';
+import { AzkarProgressService } from '../services/AzkarProgressService';
 import { useSettings } from '../store/useSettings';
 import type { ThemeColors } from '../theme/colors';
 import { useTheme } from '../theme/ThemeProvider';
@@ -29,8 +29,9 @@ import { fontFamilies } from '../theme/typography';
 import AzkarCard, { type Azkar } from '../components/AzkarCard';
 import type { AzkarStackParamList } from '../navigation/types';
 
-interface CategoryNameRow {
+interface CategoryInfoRow {
   name: string;
+  is_daily: number;
 }
 
 export function AzkarDetailScreen() {
@@ -45,106 +46,91 @@ export function AzkarDetailScreen() {
   const route = useRoute<RouteProp<AzkarStackParamList, 'AzkarDetail'>>();
   const { category_id, categoryName } = route.params;
 
-  const progressMap = useAzkarStore((state) => state.progress);
   const hapticsEnabled = useSettings((state) => state.haptics === 'true');
 
   const [resolvedCategoryName, setResolvedCategoryName] = useState<string>(
     categoryName ?? ''
   );
+  const [isDailyCategory, setIsDailyCategory] = useState<boolean>(true);
   const [azkarList, setAzkarList] = useState<Azkar[]>([]);
+  const [progressMap, setProgressMap] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState<boolean>(true);
 
-  const azkarListRef = useRef<Azkar[]>([]);
-  const checkedIdsRef = useRef<Set<number>>(new Set());
   const categoryNameRef = useRef<string | undefined>(categoryName);
   categoryNameRef.current = categoryName;
 
   const progress = useSharedValue(0);
   const bannerOpacity = useSharedValue(0);
 
-  // Fetch category azkar from SQLite, initialize Zustand cache, and persist unchecked progress on unmount
-  useEffect(() => {
+  // Fetch category azkar via JOIN and derive progress directly from azkar_strict_log
+  const loadCategoryAzkar = useCallback(() => {
     setLoading(true);
     try {
-      const catRow = db.getFirstSync<CategoryNameRow>(
-        'SELECT name FROM category WHERE category_id = ?',
+      const catRow = db.getFirstSync<CategoryInfoRow>(
+        'SELECT name, is_daily FROM category WHERE category_id = ?',
         [category_id]
       );
       setResolvedCategoryName(catRow?.name ?? categoryNameRef.current ?? '');
+      const isDaily = catRow?.is_daily === 1;
+      setIsDailyCategory(isDaily);
 
       const rows = db.getAllSync<Azkar>(
-        'SELECT a.azkar_id, a.count, a.checked, a.current_progress, d.content, d.name FROM azkar a JOIN azkar_description d ON a.azkar_id = d.azkar_id WHERE a.category_id = ? AND d.language = 0',
+        `SELECT a.azkar_id, d.content, a.name, atc.count AS target_count, c.is_daily
+         FROM azkar a
+         JOIN azkar_description d ON a.azkar_id = d.azkar_id
+         JOIN azkar_to_category atc ON a.azkar_id = atc.azkar_id
+         JOIN category c ON atc.category_id = c.category_id
+         WHERE atc.category_id = ? AND d.language = 0
+         ORDER BY a.azkar_id ASC`,
         [category_id]
       );
 
-      const { setProgress } = useAzkarStore.getState();
-      const nextCheckedIds = new Set<number>();
-
-      for (const row of rows) {
-        const isChecked = row.checked === 1 || row.checked === true;
-        if (isChecked) {
-          nextCheckedIds.add(row.azkar_id);
-          setProgress(row.azkar_id, row.count);
-        } else {
-          const initialProgress = Math.max(
-            0,
-            Math.min(row.current_progress ?? 0, row.count)
+      const nextProgressMap: Record<number, number> = {};
+      if (isDaily) {
+        for (const row of rows) {
+          const targetCount = row.target_count ?? 1;
+          nextProgressMap[row.azkar_id] = AzkarProgressService.getAzkarProgress(
+            row.azkar_id,
+            category_id,
+            targetCount,
+            true
           );
-          setProgress(row.azkar_id, initialProgress);
         }
       }
 
-      checkedIdsRef.current = nextCheckedIds;
-      azkarListRef.current = rows;
+      setProgressMap(nextProgressMap);
       setAzkarList(rows);
     } finally {
       setLoading(false);
     }
-
-    return () => {
-      const cachedProgress = useAzkarStore.getState().progress;
-      const itemsToPersist = azkarListRef.current;
-      const completedIds = checkedIdsRef.current;
-
-      if (itemsToPersist.length === 0) {
-        return;
-      }
-
-      db.withTransactionSync(() => {
-        const stmt = db.prepareSync(
-          'UPDATE azkar SET current_progress = ? WHERE azkar_id = ?'
-        );
-        try {
-          for (const item of itemsToPersist) {
-            if (completedIds.has(item.azkar_id)) {
-              continue;
-            }
-            const currentCount = cachedProgress[item.azkar_id];
-            if (currentCount !== undefined) {
-              stmt.executeSync([currentCount, item.azkar_id]);
-            }
-          }
-        } finally {
-          stmt.finalizeSync();
-        }
-      });
-    };
   }, [category_id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadCategoryAzkar();
+    }, [loadCategoryAzkar])
+  );
 
   const totalCount = azkarList.length;
 
   const completedCount = useMemo(() => {
+    if (!isDailyCategory) {
+      return 0;
+    }
     let completed = 0;
     for (const item of azkarList) {
-      if ((progressMap[item.azkar_id] ?? 0) >= item.count) {
+      const targetCount = item.target_count ?? 1;
+      if ((progressMap[item.azkar_id] ?? 0) >= targetCount) {
         completed += 1;
       }
     }
     return completed;
-  }, [azkarList, progressMap]);
+  }, [azkarList, isDailyCategory, progressMap]);
 
-  const progressRatio = totalCount > 0 ? completedCount / totalCount : 0;
-  const isAllCompleted = totalCount > 0 && completedCount === totalCount;
+  const progressRatio =
+    isDailyCategory && totalCount > 0 ? completedCount / totalCount : 0;
+  const isAllCompleted =
+    isDailyCategory && totalCount > 0 && completedCount === totalCount;
 
   // Animate progress bar width smoothly as azkar items are completed
   useEffect(() => {
@@ -157,31 +143,41 @@ export function AzkarDetailScreen() {
   }, [bannerOpacity, isAllCompleted]);
 
   const handleTapAzkar = useCallback(
-    (azkarId: number, target: number) => {
-      const store = useAzkarStore.getState();
-      const current = store.progress[azkarId] ?? 0;
-      if (current >= target) {
+    (azkarId: number, targetCount: number | null, isDaily: number) => {
+      if (isDaily !== 1) {
+        return;
+      }
+      const effectiveTarget = targetCount ?? 1;
+      const current = AzkarProgressService.getAzkarProgress(
+        azkarId,
+        category_id,
+        effectiveTarget,
+        true
+      );
+      if (current >= effectiveTarget) {
         return;
       }
 
-      store.increment(azkarId);
-      const nextProgress =
-        useAzkarStore.getState().progress[azkarId] ?? current + 1;
+      AzkarProgressService.incrementAzkar(azkarId, category_id, effectiveTarget);
+      const nextProgress = AzkarProgressService.getAzkarProgress(
+        azkarId,
+        category_id,
+        effectiveTarget,
+        true
+      );
 
-      if (nextProgress === target) {
-        checkedIdsRef.current.add(azkarId);
-        db.runSync(
-          'UPDATE azkar SET checked = 1, current_progress = count WHERE azkar_id = ?',
-          [azkarId]
+      setProgressMap((prev) => ({
+        ...prev,
+        [azkarId]: nextProgress,
+      }));
+
+      if (nextProgress >= effectiveTarget && hapticsEnabled) {
+        void Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success
         );
-        if (hapticsEnabled) {
-          void Haptics.notificationAsync(
-            Haptics.NotificationFeedbackType.Success
-          );
-        }
       }
     },
-    [hapticsEnabled]
+    [category_id, hapticsEnabled]
   );
 
   // Keep per-item callbacks stable so React.memo on AzkarCard avoids extra renders
@@ -189,7 +185,7 @@ export function AzkarDetailScreen() {
     const handlers: Record<number, () => void> = {};
     for (const item of azkarList) {
       handlers[item.azkar_id] = () =>
-        handleTapAzkar(item.azkar_id, item.count);
+        handleTapAzkar(item.azkar_id, item.target_count, item.is_daily);
     }
     return handlers;
   }, [azkarList, handleTapAzkar]);
@@ -211,8 +207,9 @@ export function AzkarDetailScreen() {
       <AzkarCard
         title={item.name ?? undefined}
         text={item.content}
-        target={item.count}
+        target={item.target_count ?? 1}
         current={progressMap[item.azkar_id] ?? 0}
+        showCounter={item.is_daily === 1}
         onTap={tapHandlers[item.azkar_id]}
       />
     ),
@@ -266,20 +263,22 @@ export function AzkarDetailScreen() {
                 colorStyles.progressSummaryText,
               ]}
             >
-              {`${completedCount} / ${totalCount}`}
+              {isDailyCategory ? `${completedCount} / ${totalCount}` : 'للتذكير'}
             </Text>
           </View>
         </View>
 
-        <View style={[styles.progressTrack, colorStyles.progressTrack]}>
-          <Animated.View
-            style={[
-              styles.progressFill,
-              colorStyles.progressFill,
-              progressAnimatedStyle,
-            ]}
-          />
-        </View>
+        {isDailyCategory ? (
+          <View style={[styles.progressTrack, colorStyles.progressTrack]}>
+            <Animated.View
+              style={[
+                styles.progressFill,
+                colorStyles.progressFill,
+                progressAnimatedStyle,
+              ]}
+            />
+          </View>
+        ) : null}
       </View>
 
       {loading ? (

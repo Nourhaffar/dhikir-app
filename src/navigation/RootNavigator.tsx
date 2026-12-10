@@ -24,7 +24,10 @@ import HomeScreen from '../screens/HomeScreen';
 import AzkarScreen from '../screens/AzkarScreen';
 import AzkarDetailScreen from '../screens/AzkarDetailScreen';
 import IstigfarScreen from '../screens/IstigfarScreen';
+import AddNotificationScreen from '../screens/AddNotificationScreen';
+import DevToolsScreen from '../screens/DevToolsScreen';
 import NotificationManagementScreen from '../screens/NotificationManagementScreen';
+import SavedAddressesScreen from '../screens/SavedAddressesScreen';
 import SettingsScreen from '../screens/SettingsScreen';
 import { useTheme } from '../theme/ThemeProvider';
 import { fontFamilies } from '../theme/typography';
@@ -79,6 +82,15 @@ function SettingsNavigator() {
         name="NotificationManagement"
         component={NotificationManagementScreen}
       />
+      <SettingsStack.Screen
+        name="AddNotification"
+        component={AddNotificationScreen}
+      />
+      <SettingsStack.Screen
+        name="SavedAddresses"
+        component={SavedAddressesScreen}
+      />
+      <SettingsStack.Screen name="DevTools" component={DevToolsScreen} />
     </SettingsStack.Navigator>
   );
 }

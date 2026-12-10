@@ -1,431 +1,429 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Pressable,
+  FlatList,
+  type ListRenderItem,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
-import {
-  ArrowCounterClockwise,
-  ChartBar,
-  Vibrate,
-} from 'phosphor-react-native';
-import AnimatedCounterText from '../components/AnimatedCounterText';
+import { CalendarBlank, Fire, Plus, Sparkle } from 'phosphor-react-native';
 import Header from '../components/Header';
-import IconButton from '../components/IconButton';
-import { db } from '../db/database';
+import QuickTasbihModal from '../components/QuickTasbihModal';
+import {
+  AzkarProgressService,
+  type QuickTasbihOption,
+  type StrictLogSession,
+  type StrictLogSummary,
+} from '../services/AzkarProgressService';
 import { useSettings } from '../store/useSettings';
-import { useStore } from '../store/useStore';
 import type { ThemeColors } from '../theme/colors';
 import { useTheme } from '../theme/ThemeProvider';
 import { fontFamilies, typography } from '../theme/typography';
+import { toArabicDigits } from '../utils/arabicDigits';
 
-type CounterMode = 'istigfar' | 'salawat';
+type LogFilter = 'all' | 'today' | 'week' | 'done';
 
-interface DailyAnalyseRow {
-  date: string;
-  value: string | null;
+interface FilterOption {
+  key: LogFilter;
+  label: string;
 }
 
-interface WeeklyDayBar {
-  dateKey: string;
-  dayLabel: string;
-  count: number;
-  isToday: boolean;
-}
-
-const ARABIC_SHORT_WEEKDAYS = [
-  'أحد',
-  'إثنين',
-  'ثلاثاء',
-  'أربعاء',
-  'خميس',
-  'جمعة',
-  'سبت',
+const FILTER_OPTIONS: readonly FilterOption[] = [
+  { key: 'all', label: 'الكل' },
+  { key: 'today', label: 'اليوم' },
+  { key: 'week', label: 'هذا الأسبوع' },
+  { key: 'done', label: 'مكتمل' },
 ];
 
 // Stitch design system surface tints complementing src/theme/colors.ts
 const PALETTE_PRIMARY_CONTAINER = '#E6F0EA';
 const PALETTE_ACCENT_CONTAINER = '#FFEFCE';
-const PALETTE_RING_GOLD = 'rgba(201, 162, 39, 0.4)';
-const PALETTE_BORDER_PRIMARY_SOFT = 'rgba(15, 81, 50, 0.2)';
+const PALETTE_ON_ACCENT_CONTAINER = '#3D2E00';
+const PALETTE_SURFACE_MUTED = '#F4F0E8';
+const PALETTE_ON_SURFACE_SECONDARY = '#484741';
 
-function formatLocalDateKey(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+const EMPTY_SUMMARY: StrictLogSummary = {
+  todayTotal: 0,
+  todaySessionsCount: 0,
+  weekTotal: 0,
+  streakDays: 0,
+  sessions: [],
+};
+
+function formatSessionsCountLabel(count: number): string {
+  const ar = toArabicDigits(count);
+  if (count === 0) return 'لا توجد جلسات مسجلة';
+  if (count === 1) return 'جلسة واحدة مسجلة';
+  if (count === 2) return 'جلستان مسجلتان';
+  if (count <= 10) return `${ar} جلسات مسجلة`;
+  return `${ar} جلسة مسجلة`;
+}
+
+function formatStreakLabel(days: number): string {
+  const ar = toArabicDigits(days);
+  if (days === 0) return 'ابدأ التتابع اليوم';
+  if (days === 1) return 'يوم واحد متواصل';
+  if (days === 2) return 'يومان متواصلان';
+  if (days <= 10) return `${ar} أيام متواصلة`;
+  return `${ar} يوماً متواصلاً`;
 }
 
 export function IstigfarScreen() {
   const { colors, mode } = useTheme();
+  const isDark = mode === 'dark';
   const colorStyles = useMemo(
-    () => makeColorStyles(colors, mode === 'dark'),
-    [colors, mode]
+    () => makeColorStyles(colors, isDark),
+    [colors, isDark]
   );
 
-  const istigfar = useStore((state) => state.istigfar);
-  const salawat = useStore((state) => state.salawat);
-  const incrementIstigfar = useStore((state) => state.increment);
-  const incrementSalawat = useStore((state) => state.incrementSalawat);
+  const hapticsEnabled = useSettings((state) => state.haptics === 'true');
 
-  const vibrationEnabled = useSettings((state) => state.haptics === 'true');
-  const setSetting = useSettings((state) => state.setSetting);
+  const [summary, setSummary] = useState<StrictLogSummary>(EMPTY_SUMMARY);
+  const [quickOptions, setQuickOptions] = useState<QuickTasbihOption[]>([]);
+  const [activeFilter, setActiveFilter] = useState<LogFilter>('all');
+  const [tasbihModalVisible, setTasbihModalVisible] = useState<boolean>(false);
 
-  const [counterMode, setCounterMode] = useState<CounterMode>('istigfar');
-  const [sessionCounts, setSessionCounts] = useState<Record<CounterMode, number>>({
-    istigfar: 0,
-    salawat: 0,
-  });
-  const [historyMap, setHistoryMap] = useState<Record<string, number>>({});
-
-  const circleScale = useSharedValue(1);
-  const glowOpacity = useSharedValue(0);
-
-  const circleAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: circleScale.value }],
-  }));
-
-  const glowAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: glowOpacity.value,
-  }));
-
-  const loadWeeklyHistory = useCallback(() => {
-    const today = new Date();
-    const startDate = new Date(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate() - 6
-    );
-    const startKey = formatLocalDateKey(startDate);
-    const endKey = formatLocalDateKey(today);
-
-    const rows = db.getAllSync<DailyAnalyseRow>(
-      'SELECT date, value FROM app_analyse WHERE key = ? AND date >= ? AND date <= ?',
-      [counterMode, startKey, endKey]
-    );
-
-    const mapped: Record<string, number> = {};
-    for (const row of rows) {
-      const parsed = Number(row.value ?? 0);
-      mapped[row.date] = Number.isFinite(parsed) ? parsed : 0;
+  const loadLogData = useCallback(() => {
+    try {
+      setSummary(AzkarProgressService.getStrictLogSummary());
+      setQuickOptions(AzkarProgressService.getQuickTasbihOptions());
+    } catch {
+      setSummary(EMPTY_SUMMARY);
     }
-    setHistoryMap(mapped);
-  }, [counterMode]);
+  }, []);
 
-  // Reload weekly DB rows whenever screen comes into focus or mode changes
   useFocusEffect(
     useCallback(() => {
-      loadWeeklyHistory();
-    }, [loadWeeklyHistory])
+      loadLogData();
+    }, [loadLogData])
   );
 
-  useEffect(() => {
-    loadWeeklyHistory();
-  }, [loadWeeklyHistory]);
-
-  const activeDailyCount = counterMode === 'istigfar' ? istigfar : salawat;
-  const activeSessionCount = sessionCounts[counterMode];
-
-  const weeklyBars: WeeklyDayBar[] = useMemo(() => {
-    const today = new Date();
-    const todayKey = formatLocalDateKey(today);
-    const bars: WeeklyDayBar[] = [];
-
-    for (let offset = 6; offset >= 0; offset -= 1) {
-      const target = new Date(
-        today.getFullYear(),
-        today.getMonth(),
-        today.getDate() - offset
-      );
-      const dateKey = formatLocalDateKey(target);
-      const isToday = dateKey === todayKey;
-      const count = isToday ? activeDailyCount : (historyMap[dateKey] ?? 0);
-
-      bars.push({
-        dateKey,
-        dayLabel: ARABIC_SHORT_WEEKDAYS[target.getDay()],
-        count,
-        isToday,
-      });
+  const filteredSessions = useMemo(() => {
+    switch (activeFilter) {
+      case 'today':
+        return summary.sessions.filter((s) => s.period === 'today');
+      case 'week':
+        return summary.sessions.filter(
+          (s) => s.period === 'today' || s.period === 'week'
+        );
+      case 'done':
+        return summary.sessions.filter((s) => s.status === 'done');
+      case 'all':
+      default:
+        return summary.sessions;
     }
+  }, [activeFilter, summary.sessions]);
 
-    return bars;
-  }, [activeDailyCount, historyMap]);
-
-  const weeklyTotal = useMemo(
-    () => weeklyBars.reduce((sum, bar) => sum + bar.count, 0),
-    [weeklyBars]
+  const displayedTotal = useMemo(
+    () => filteredSessions.reduce((sum, item) => sum + item.count, 0),
+    [filteredSessions]
   );
 
-  const maxWeeklyCount = useMemo(() => {
-    let maxVal = 1;
-    for (const bar of weeklyBars) {
-      if (bar.count > maxVal) {
-        maxVal = bar.count;
-      }
-    }
-    return maxVal;
-  }, [weeklyBars]);
-
-  const handleToggleHaptic = useCallback(() => {
-    setSetting('haptics', vibrationEnabled ? 'false' : 'true');
-  }, [setSetting, vibrationEnabled]);
-
-  const handleSelectMode = useCallback(
-    (nextMode: CounterMode) => {
-      if (vibrationEnabled) {
+  const handleSelectFilter = useCallback(
+    (filter: LogFilter) => {
+      if (hapticsEnabled) {
         void Haptics.selectionAsync();
       }
-      setCounterMode(nextMode);
+      setActiveFilter(filter);
     },
-    [vibrationEnabled]
+    [hapticsEnabled]
   );
 
-  const handleIncrement = useCallback(() => {
-    if (vibrationEnabled) {
+  const handleOpenTasbihModal = useCallback(() => {
+    if (hapticsEnabled) {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
+    setTasbihModalVisible(true);
+  }, [hapticsEnabled]);
 
-    circleScale.value = withSequence(
-      withTiming(0.94, { duration: 120 }),
-      withTiming(1, { duration: 120 })
-    );
-    glowOpacity.value = 0.6;
-    glowOpacity.value = withTiming(0, { duration: 400 });
+  const handleCloseTasbihModal = useCallback(() => {
+    setTasbihModalVisible(false);
+    loadLogData();
+  }, [loadLogData]);
 
-    setSessionCounts((prev) => ({
-      ...prev,
-      [counterMode]: prev[counterMode] + 1,
-    }));
-    if (counterMode === 'istigfar') {
-      incrementIstigfar();
-    } else {
-      incrementSalawat();
-    }
-  }, [
-    circleScale,
-    counterMode,
-    glowOpacity,
-    incrementIstigfar,
-    incrementSalawat,
-    vibrationEnabled,
-  ]);
+  const renderLogRow: ListRenderItem<StrictLogSession> = useCallback(
+    ({ item, index }) => {
+      const isDone = item.status === 'done';
+      const isLast = index === filteredSessions.length - 1;
 
-  const handleResetSession = useCallback(() => {
-    if (vibrationEnabled) {
-      void Haptics.selectionAsync();
-    }
-    setSessionCounts((prev) => ({
-      ...prev,
-      [counterMode]: 0,
-    }));
-  }, [counterMode, vibrationEnabled]);
+      return (
+        <View
+          style={[
+            styles.tableRow,
+            colorStyles.tableRow,
+            !isLast && styles.tableRowDivider,
+            !isLast && colorStyles.tableRowDivider,
+          ]}
+        >
+          {/* Time Column (Right in RTL) */}
+          <View style={styles.colTime}>
+            <Text style={[styles.rowDayLabel, colorStyles.rowDayLabel]}>
+              {item.dayLabel}
+            </Text>
+            <Text style={[styles.rowTimeLabel, colorStyles.rowTimeLabel]}>
+              {item.timeLabel}
+            </Text>
+          </View>
 
-  const headerTitle = counterMode === 'istigfar' ? 'الاستغفار' : 'الصلاة على النبي';
-  const headerSubtitle =
-    counterMode === 'istigfar'
-      ? 'استغفر الله العظيم وأتوب إليه'
-      : 'اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ ﷺ';
-  const circlePrompt =
-    counterMode === 'istigfar' ? 'استغفر الله' : 'اللهم صلِّ على محمد';
+          {/* Zikr Column */}
+          <View style={styles.colZikr}>
+            <Text
+              style={[styles.rowZikrText, colorStyles.rowZikrText]}
+              numberOfLines={2}
+            >
+              {item.title}
+            </Text>
+          </View>
+
+          {/* Count Column */}
+          <View style={styles.colCount}>
+            <Text
+              style={[
+                styles.rowCountText,
+                isDone
+                  ? colorStyles.rowCountDone
+                  : colorStyles.rowCountProgress,
+              ]}
+            >
+              {toArabicDigits(item.count)}
+            </Text>
+          </View>
+
+          {/* Status Column (Left in RTL) */}
+          <View style={styles.colStatus}>
+            <View
+              style={[
+                styles.statusBadge,
+                isDone
+                  ? colorStyles.statusBadgeDone
+                  : colorStyles.statusBadgeProgress,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusBadgeText,
+                  isDone
+                    ? colorStyles.statusBadgeTextDone
+                    : colorStyles.statusBadgeTextProgress,
+                ]}
+              >
+                {isDone ? 'مكتمل' : 'جاري'}
+              </Text>
+            </View>
+          </View>
+        </View>
+      );
+    },
+    [colorStyles, filteredSessions.length]
+  );
+
+  const listHeader = useMemo(
+    () => (
+      <View style={styles.headerSections}>
+        {/* Compact Summary KPI Strip */}
+        <View style={styles.kpiGrid}>
+          <View style={[styles.kpiCard, colorStyles.kpiCard]}>
+            <View style={styles.kpiTopRow}>
+              <Text style={[styles.kpiLabel, colorStyles.kpiLabel]}>
+                إجمالي اليوم
+              </Text>
+              <CalendarBlank
+                size={18}
+                weight="regular"
+                color={isDark ? colors.primaryLight : colors.primary}
+              />
+            </View>
+            <Text style={[styles.kpiValuePrimary, colorStyles.kpiValuePrimary]}>
+              {toArabicDigits(summary.todayTotal)}
+            </Text>
+            <Text style={[styles.kpiSubtext, colorStyles.kpiSubtext]}>
+              {formatSessionsCountLabel(summary.todaySessionsCount)}
+            </Text>
+          </View>
+
+          <View style={[styles.kpiCard, colorStyles.kpiCard]}>
+            <View style={styles.kpiTopRow}>
+              <Text style={[styles.kpiLabel, colorStyles.kpiLabel]}>
+                مجموع الأسبوع
+              </Text>
+              <Fire size={18} weight="fill" color={colors.gold} />
+            </View>
+            <Text style={[styles.kpiValueNeutral, colorStyles.kpiValueNeutral]}>
+              {toArabicDigits(summary.weekTotal)}
+            </Text>
+            <Text style={[styles.kpiSubtext, colorStyles.kpiSubtext]}>
+              {formatStreakLabel(summary.streakDays)}
+            </Text>
+          </View>
+        </View>
+
+        {/* Filter Pills */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRowContent}
+          style={styles.filterScroll}
+        >
+          {FILTER_OPTIONS.map((option) => {
+            const isSelected = activeFilter === option.key;
+            return (
+              <TouchableOpacity
+                key={option.key}
+                onPress={() => handleSelectFilter(option.key)}
+                activeOpacity={0.8}
+                style={[
+                  styles.filterPill,
+                  colorStyles.filterPill,
+                  isSelected && colorStyles.filterPillActive,
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
+              >
+                <Text
+                  style={[
+                    styles.filterPillText,
+                    colorStyles.filterPillText,
+                    isSelected && colorStyles.filterPillTextActive,
+                  ]}
+                >
+                  {option.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* Table Header */}
+        <View style={[styles.tableHeader, colorStyles.tableHeader]}>
+          <View style={styles.colTime}>
+            <Text style={[styles.tableHeaderText, colorStyles.tableHeaderText]}>
+              الوقت
+            </Text>
+          </View>
+          <View style={styles.colZikr}>
+            <Text style={[styles.tableHeaderText, colorStyles.tableHeaderText]}>
+              الذكر
+            </Text>
+          </View>
+          <View style={styles.colCount}>
+            <Text
+              style={[
+                styles.tableHeaderText,
+                styles.tableHeaderTextCenter,
+                colorStyles.tableHeaderText,
+              ]}
+            >
+              العدد
+            </Text>
+          </View>
+          <View style={styles.colStatus}>
+            <Text
+              style={[
+                styles.tableHeaderText,
+                styles.tableHeaderTextEnd,
+                colorStyles.tableHeaderText,
+              ]}
+            >
+              الحالة
+            </Text>
+          </View>
+        </View>
+      </View>
+    ),
+    [
+      activeFilter,
+      colorStyles,
+      colors.gold,
+      colors.primary,
+      colors.primaryLight,
+      handleSelectFilter,
+      isDark,
+      summary.streakDays,
+      summary.todaySessionsCount,
+      summary.todayTotal,
+      summary.weekTotal,
+    ]
+  );
+
+  const listEmpty = useMemo(
+    () => (
+      <View style={[styles.emptyBox, colorStyles.tableRow]}>
+        <View style={[styles.emptyIconCircle, colorStyles.emptyIconCircle]}>
+          <Sparkle
+            size={22}
+            weight="duotone"
+            color={isDark ? colors.primaryLight : colors.primary}
+          />
+        </View>
+        <Text style={[styles.emptyTitle, colorStyles.emptyTitle]}>
+          {summary.sessions.length === 0
+            ? 'لا توجد جلسات مسجلة بعد'
+            : 'لا توجد جلسات مطابقة للتصفية'}
+        </Text>
+        <Text style={[styles.emptyHint, colorStyles.emptyHint]}>
+          {summary.sessions.length === 0
+            ? 'اضغط على «تسبيح» بالأعلى أو اقرأ الأذكار لتظهر سجلاتك هنا'
+            : 'جرّب اختيار تصفية أخرى لعرض الجلسات المسجلة'}
+        </Text>
+      </View>
+    ),
+    [colorStyles, colors.primary, colors.primaryLight, isDark, summary.sessions.length]
+  );
+
+  const listFooter = useMemo(
+    () => (
+      <View style={[styles.tableFooter, colorStyles.tableFooter]}>
+        <Text style={[styles.tableFooterLabel, colorStyles.tableFooterLabel]}>
+          إجمالي السجل المعروض
+        </Text>
+        <Text style={[styles.tableFooterTotal, colorStyles.tableFooterTotal]}>
+          {`${toArabicDigits(displayedTotal)} تسبيحة`}
+        </Text>
+      </View>
+    ),
+    [colorStyles, displayedTotal]
+  );
 
   return (
     <View style={[styles.container, colorStyles.container]}>
       <Header
-        title={headerTitle}
-        subtitle={headerSubtitle}
+        title="سجل الاستغفار"
+        subtitle="جدول جلسات التسبيح والاستغفار اليومية"
         leftAction={
-          <IconButton
-            onPress={handleToggleHaptic}
-            accessibilityLabel="تفعيل أو إيقاف الاهتزاز"
+          <TouchableOpacity
+            onPress={handleOpenTasbihModal}
+            activeOpacity={0.85}
+            style={[styles.tasbihHeaderButton, colorStyles.tasbihHeaderButton]}
+            accessibilityRole="button"
+            accessibilityLabel="إضافة تسبيح جديد"
           >
-            <Vibrate
-              size={20}
-              weight={vibrationEnabled ? 'fill' : 'regular'}
-              color={vibrationEnabled ? colors.primary : colors.textMuted}
-            />
-          </IconButton>
+            <Plus size={15} weight="bold" color="#FFFFFF" />
+            <Text style={styles.tasbihHeaderButtonText}>تسبيح</Text>
+          </TouchableOpacity>
         }
       />
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
+      <FlatList
+        data={filteredSessions}
+        keyExtractor={(item) => item.id}
+        renderItem={renderLogRow}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ListFooterComponent={listFooter}
+        contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
-      >
-        {/* Mode Switcher: Istigfar / Salawat */}
-        <View style={[styles.modeSwitcher, colorStyles.modeSwitcher]}>
-          <TouchableOpacity
-            onPress={() => handleSelectMode('istigfar')}
-            activeOpacity={0.8}
-            style={[
-              styles.modePill,
-              counterMode === 'istigfar' && colorStyles.modePillActive,
-            ]}
-            accessibilityRole="button"
-            accessibilityState={{ selected: counterMode === 'istigfar' }}
-          >
-            <Text
-              style={[
-                styles.modePillText,
-                colorStyles.modePillText,
-                counterMode === 'istigfar' && colorStyles.modePillTextActive,
-              ]}
-            >
-              الاستغفار
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => handleSelectMode('salawat')}
-            activeOpacity={0.8}
-            style={[
-              styles.modePill,
-              counterMode === 'salawat' && colorStyles.modePillActive,
-            ]}
-            accessibilityRole="button"
-            accessibilityState={{ selected: counterMode === 'salawat' }}
-          >
-            <Text
-              style={[
-                styles.modePillText,
-                colorStyles.modePillText,
-                counterMode === 'salawat' && colorStyles.modePillTextActive,
-              ]}
-            >
-              الصلاة على النبي ﷺ
-            </Text>
-          </TouchableOpacity>
-        </View>
+      />
 
-        {/* Large Circular Tap-to-Increment Counter + Reset */}
-        <View style={styles.counterSection}>
-          <Animated.View style={circleAnimatedStyle}>
-            <Pressable
-              onPress={handleIncrement}
-              style={[styles.circleButton, colorStyles.circleButton]}
-              accessibilityRole="button"
-              accessibilityLabel={`${circlePrompt}، العداد الحالي ${activeSessionCount}`}
-            >
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.circleGlowRing,
-                  colorStyles.circleGlowRing,
-                  glowAnimatedStyle,
-                ]}
-              />
-              <View
-                pointerEvents="none"
-                style={[styles.circleInnerRing, colorStyles.circleInnerRing]}
-              />
-              <Text style={[styles.circleTitle, colorStyles.circleTitle]}>
-                {circlePrompt}
-              </Text>
-              <AnimatedCounterText
-                key={`${counterMode}-${activeSessionCount}`}
-                value={activeSessionCount}
-                style={[styles.circleCount, colorStyles.circleCount]}
-              />
-              <Text style={[styles.circleHint, colorStyles.circleHint]}>
-                اضغط للتسبيح
-              </Text>
-            </Pressable>
-          </Animated.View>
-
-          <TouchableOpacity
-            onPress={handleResetSession}
-            activeOpacity={0.8}
-            style={[styles.resetButton, colorStyles.resetButton]}
-            accessibilityRole="button"
-            accessibilityLabel="إعادة تعيين عداد الجلسة"
-          >
-            <ArrowCounterClockwise
-              size={18}
-              weight="bold"
-              color={colors.textMuted}
-            />
-            <Text style={[styles.resetText, colorStyles.resetText]}>
-              إعادة تعيين
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Daily Stats & Weekly Bar Chart */}
-        <View style={styles.statsSection}>
-          <View style={[styles.dailyStatCard, colorStyles.dailyStatCard]}>
-            <View style={styles.dailyStatTextGroup}>
-              <Text
-                style={[styles.dailyStatLabel, colorStyles.dailyStatLabel]}
-              >
-                إحصائية اليوم
-              </Text>
-              <Text
-                style={[styles.dailyStatValue, colorStyles.dailyStatValue]}
-              >{`${activeDailyCount} تسبيحة`}</Text>
-            </View>
-            <View style={[styles.dailyStatBadge, colorStyles.dailyStatBadge]}>
-              <ChartBar size={22} weight="duotone" color={colors.primary} />
-            </View>
-          </View>
-
-          <View style={[styles.weeklyCard, colorStyles.weeklyCard]}>
-            <View style={styles.weeklyHeader}>
-              <View style={styles.weeklyTitleRow}>
-                <ChartBar size={20} weight="duotone" color={colors.primary} />
-                <Text style={[styles.weeklyTitle, colorStyles.weeklyTitle]}>
-                  الإحصائية الأسبوعية
-                </Text>
-              </View>
-              <Text
-                style={[styles.weeklyTotal, colorStyles.weeklyTotal]}
-              >{`المجموع: ${weeklyTotal}`}</Text>
-            </View>
-
-            <View style={styles.chartRow}>
-              {weeklyBars.map((bar) => {
-                const barHeight =
-                  bar.count === 0
-                    ? 8
-                    : Math.max(12, Math.round((bar.count / maxWeeklyCount) * 86));
-
-                return (
-                  <View key={bar.dateKey} style={styles.barColumn}>
-                    <View
-                      style={[
-                        styles.barFill,
-                        bar.isToday
-                          ? colorStyles.barFillToday
-                          : colorStyles.barFillPast,
-                        { height: barHeight },
-                      ]}
-                    />
-                    <Text
-                      style={[
-                        styles.barDayLabel,
-                        colorStyles.barDayLabel,
-                        bar.isToday && styles.barDayLabelToday,
-                        bar.isToday && colorStyles.barDayLabelToday,
-                      ]}
-                    >
-                      {bar.dayLabel}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        </View>
-      </ScrollView>
+      <QuickTasbihModal
+        visible={tasbihModalVisible}
+        options={quickOptions}
+        onClose={handleCloseTasbihModal}
+        onLogUpdated={loadLogData}
+      />
     </View>
   );
 }
@@ -433,94 +431,115 @@ export function IstigfarScreen() {
 export default IstigfarScreen;
 
 function makeColorStyles(colors: ThemeColors, isDark: boolean) {
+  const accentPrimary = isDark ? colors.primaryLight : colors.primary;
+  const surfaceMuted = isDark ? '#17251F' : PALETTE_SURFACE_MUTED;
+  const secondaryText = isDark
+    ? colors.textMuted
+    : PALETTE_ON_SURFACE_SECONDARY;
   const primaryContainer = isDark ? '#172C22' : PALETTE_PRIMARY_CONTAINER;
   const accentContainer = isDark ? '#2B2313' : PALETTE_ACCENT_CONTAINER;
-  const ringGold = isDark ? 'rgba(212, 175, 55, 0.35)' : PALETTE_RING_GOLD;
-  const borderPrimarySoft = isDark
-    ? 'rgba(27, 122, 75, 0.45)'
-    : PALETTE_BORDER_PRIMARY_SOFT;
-  const accentPrimaryText = isDark ? colors.primaryLight : colors.primary;
+  const accentContainerText = isDark
+    ? colors.gold
+    : PALETTE_ON_ACCENT_CONTAINER;
 
   return StyleSheet.create({
     container: {
       backgroundColor: colors.background,
     },
-    modeSwitcher: {
+    tasbihHeaderButton: {
+      backgroundColor: colors.primary,
+      shadowColor: colors.primary,
+    },
+    kpiCard: {
+      backgroundColor: colors.card,
+      borderColor: colors.border,
+      shadowColor: colors.primary,
+    },
+    kpiLabel: {
+      color: colors.textMuted,
+    },
+    kpiValuePrimary: {
+      color: accentPrimary,
+    },
+    kpiValueNeutral: {
+      color: colors.text,
+    },
+    kpiSubtext: {
+      color: secondaryText,
+    },
+    filterPill: {
       backgroundColor: colors.card,
       borderColor: colors.border,
     },
-    modePillActive: {
+    filterPillActive: {
       backgroundColor: colors.primary,
+      borderColor: colors.primary,
     },
-    modePillText: {
-      color: colors.textMuted,
+    filterPillText: {
+      color: secondaryText,
     },
-    modePillTextActive: {
+    filterPillTextActive: {
       color: '#FFFFFF',
     },
-    circleButton: {
-      backgroundColor: colors.card,
-      borderColor: borderPrimarySoft,
-      shadowColor: colors.primary,
+    tableHeader: {
+      backgroundColor: surfaceMuted,
+      borderColor: colors.border,
     },
-    circleInnerRing: {
-      borderColor: ringGold,
+    tableHeaderText: {
+      color: secondaryText,
     },
-    circleGlowRing: {
-      borderColor: colors.gold,
-    },
-    circleTitle: {
-      color: accentPrimaryText,
-    },
-    circleCount: {
-      color: colors.text,
-    },
-    circleHint: {
-      color: colors.textMuted,
-    },
-    resetButton: {
+    tableRow: {
       backgroundColor: colors.card,
       borderColor: colors.border,
     },
-    resetText: {
+    tableRowDivider: {
+      borderBottomColor: colors.border,
+    },
+    rowDayLabel: {
       color: colors.text,
     },
-    dailyStatCard: {
-      backgroundColor: colors.card,
-      borderColor: colors.border,
-      shadowColor: colors.primary,
-    },
-    dailyStatLabel: {
+    rowTimeLabel: {
       color: colors.textMuted,
     },
-    dailyStatValue: {
-      color: accentPrimaryText,
-    },
-    dailyStatBadge: {
-      backgroundColor: accentContainer,
-    },
-    weeklyCard: {
-      backgroundColor: colors.card,
-      borderColor: colors.border,
-      shadowColor: colors.primary,
-    },
-    weeklyTitle: {
+    rowZikrText: {
       color: colors.text,
     },
-    weeklyTotal: {
-      color: colors.textMuted,
+    rowCountDone: {
+      color: accentPrimary,
     },
-    barFillPast: {
+    rowCountProgress: {
+      color: colors.text,
+    },
+    statusBadgeDone: {
       backgroundColor: primaryContainer,
     },
-    barFillToday: {
-      backgroundColor: colors.primary,
+    statusBadgeProgress: {
+      backgroundColor: accentContainer,
     },
-    barDayLabel: {
+    statusBadgeTextDone: {
+      color: accentPrimary,
+    },
+    statusBadgeTextProgress: {
+      color: accentContainerText,
+    },
+    emptyIconCircle: {
+      backgroundColor: primaryContainer,
+    },
+    emptyTitle: {
+      color: colors.text,
+    },
+    emptyHint: {
       color: colors.textMuted,
     },
-    barDayLabelToday: {
-      color: accentPrimaryText,
+    tableFooter: {
+      backgroundColor: surfaceMuted,
+      borderColor: colors.border,
+    },
+    tableFooterLabel: {
+      color: secondaryText,
+    },
+    tableFooterTotal: {
+      color: accentPrimary,
     },
   });
 }
@@ -529,201 +548,241 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  scrollContent: {
+  listContent: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 8,
     paddingBottom: 32,
-    gap: 20,
   },
-  modeSwitcher: {
+  tasbihHeaderButton: {
     direction: 'rtl',
     flexDirection: 'row',
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 4,
-    gap: 6,
-  },
-  modePill: {
-    flex: 1,
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 10,
     alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modePillText: {
-    fontFamily: fontFamilies.cairoSemiBold,
-    fontSize: 13,
-    writingDirection: 'rtl',
-  },
-  counterSection: {
-    alignItems: 'center',
-    gap: 16,
-    paddingVertical: 6,
-  },
-  circleButton: {
-    width: 208,
-    height: 208,
-    borderRadius: 104,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 14,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.09,
-    shadowRadius: 18,
-    elevation: 5,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    elevation: 3,
   },
-  circleInnerRing: {
-    position: 'absolute',
-    top: 12,
-    bottom: 12,
-    left: 12,
-    right: 12,
-    borderRadius: 92,
-    borderWidth: 2,
-  },
-  circleGlowRing: {
-    position: 'absolute',
-    top: -2,
-    bottom: -2,
-    left: -2,
-    right: -2,
-    borderRadius: 104,
-    borderWidth: 3,
-  },
-  circleTitle: {
-    fontFamily: fontFamilies.cairoBold,
-    fontSize: 18,
-    lineHeight: 26,
-    textAlign: 'center',
+  tasbihHeaderButtonText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    color: '#FFFFFF',
     writingDirection: 'rtl',
   },
-  circleCount: {
-    fontFamily: fontFamilies.cairoBold,
-    fontSize: 38,
-    lineHeight: 46,
-    fontVariant: ['tabular-nums'],
+  headerSections: {
+    gap: 18,
   },
-  circleHint: {
-    fontFamily: fontFamilies.cairoMedium,
-    fontSize: 12,
-    writingDirection: 'rtl',
-  },
-  resetButton: {
+  kpiGrid: {
     direction: 'rtl',
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 20,
-    paddingVertical: 9,
-  },
-  resetText: {
-    ...typography.labelMd,
-    writingDirection: 'rtl',
-  },
-  statsSection: {
     gap: 12,
   },
-  dailyStatCard: {
+  kpiCard: {
+    flex: 1,
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    direction: 'rtl',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
+    gap: 4,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 10,
     elevation: 2,
   },
-  dailyStatTextGroup: {
+  kpiTopRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 4,
   },
-  dailyStatLabel: {
-    ...typography.labelMd,
+  kpiLabel: {
+    ...typography.labelSm,
     textAlign: 'right',
     writingDirection: 'rtl',
   },
-  dailyStatValue: {
-    fontFamily: fontFamilies.cairoBold,
-    fontSize: 22,
-    lineHeight: 30,
-    textAlign: 'right',
+  kpiValuePrimary: {
+    ...typography.headlineLg,
     fontVariant: ['tabular-nums'],
+    textAlign: 'right',
     writingDirection: 'rtl',
   },
-  dailyStatBadge: {
+  kpiValueNeutral: {
+    ...typography.headlineLg,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  kpiSubtext: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 12,
+    lineHeight: 16,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  filterScroll: {
+    direction: 'rtl',
+    flexGrow: 0,
+  },
+  filterRowContent: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  filterPill: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterPillText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    writingDirection: 'rtl',
+  },
+  tableHeader: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  tableHeaderText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  tableHeaderTextCenter: {
+    textAlign: 'center',
+  },
+  tableHeaderTextEnd: {
+    textAlign: 'left',
+  },
+  tableRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  tableRowDivider: {
+    borderBottomWidth: 1,
+  },
+  colTime: {
+    width: 72,
+    alignItems: 'flex-start',
+    gap: 2,
+  },
+  colZikr: {
+    flex: 1,
+    alignItems: 'flex-start',
+  },
+  colCount: {
+    width: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  colStatus: {
+    width: 64,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  rowDayLabel: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  rowTimeLabel: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  rowZikrText: {
+    ...typography.bodyMd,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  rowCountText: {
+    ...typography.labelMd,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'center',
+  },
+  statusBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusBadgeText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    writingDirection: 'rtl',
+  },
+  emptyBox: {
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    paddingVertical: 36,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  emptyIconCircle: {
     width: 44,
     height: 44,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 4,
   },
-  weeklyCard: {
-    borderRadius: 16,
-    padding: 20,
-    borderWidth: 1,
-    gap: 16,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    elevation: 2,
+  emptyTitle: {
+    ...typography.labelLg,
+    textAlign: 'center',
+    writingDirection: 'rtl',
   },
-  weeklyHeader: {
+  emptyHint: {
+    ...typography.bodyMd,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    writingDirection: 'rtl',
+  },
+  tableFooter: {
     direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
   },
-  weeklyTitleRow: {
-    direction: 'rtl',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  weeklyTitle: {
-    fontFamily: fontFamilies.cairoBold,
-    fontSize: 17,
+  tableFooterLabel: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
     writingDirection: 'rtl',
   },
-  weeklyTotal: {
-    fontFamily: fontFamilies.cairoSemiBold,
-    fontSize: 13,
+  tableFooterTotal: {
+    ...typography.labelMd,
     fontVariant: ['tabular-nums'],
     writingDirection: 'rtl',
-  },
-  chartRow: {
-    direction: 'rtl',
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    height: 112,
-    paddingTop: 8,
-  },
-  barColumn: {
-    flex: 1,
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 6,
-  },
-  barFill: {
-    width: 16,
-    borderRadius: 6,
-  },
-  barDayLabel: {
-    fontFamily: fontFamilies.cairoMedium,
-    fontSize: 11,
-    writingDirection: 'rtl',
-  },
-  barDayLabelToday: {
-    fontFamily: fontFamilies.cairoBold,
   },
 });

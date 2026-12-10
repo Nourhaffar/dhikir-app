@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -8,38 +8,56 @@ import {
   View,
 } from 'react-native';
 import Animated, {
+  FadeIn,
   useAnimatedStyle,
   useSharedValue,
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import {
+  ArrowsClockwise,
   Bed,
+  Check,
   Clock,
+  Copy,
   GearSix,
   HandsPraying,
   MoonStars,
-  Sparkle,
   SunHorizon,
   type Icon as PhosphorIcon,
 } from 'phosphor-react-native';
-import AnimatedCounterText from '../components/AnimatedCounterText';
 import Header from '../components/Header';
 import IconButton from '../components/IconButton';
+import {
+  IslamicCornerOrnaments,
+  IslamicOrnamentalDivider,
+  IslamicRosetteWatermark,
+  KhatamStarIcon,
+} from '../components/IslamicCardArt';
+import { db } from '../db/database';
 import type { ThemeColors } from '../theme/colors';
 import { useTheme } from '../theme/ThemeProvider';
 import { fontFamilies, typography } from '../theme/typography';
 import { useSettings } from '../store/useSettings';
-import { useStore } from '../store/useStore';
 import type { RootTabParamList } from '../navigation/types';
+import { toArabicDigits } from '../utils/arabicDigits';
 import {
   formatArabicHijriDate,
   getNextPrayerInfo,
 } from '../utils/prayerTimes';
+
+interface GeneralZikrItem {
+  azkar_id: number;
+  content: string;
+  name: string | null;
+  category_name: string;
+  target_count: number | null;
+}
 
 interface QuickAzkarItem {
   id: string;
@@ -85,6 +103,7 @@ const PALETTE_PRIMARY_CONTAINER = '#E6F0EA';
 const PALETTE_ACCENT_CONTAINER = '#FFEFCE';
 const PALETTE_ON_ACCENT_CONTAINER = '#3D2E00';
 const PALETTE_SURFACE_MUTED = '#F4F0E8';
+const PALETTE_ON_SURFACE_SECONDARY = '#484741';
 
 export function HomeScreen() {
   const { colors, mode } = useTheme();
@@ -95,11 +114,6 @@ export function HomeScreen() {
 
   const navigation =
     useNavigation<BottomTabNavigationProp<RootTabParamList>>();
-
-  const istigfar = useStore((state) => state.istigfar);
-  const salawat = useStore((state) => state.salawat);
-  const incrementIstigfar = useStore((state) => state.increment);
-  const incrementSalawat = useStore((state) => state.incrementSalawat);
 
   const hapticsEnabled = useSettings((state) => state.haptics === 'true');
   const locationCity = useSettings((state) => state.locationCity);
@@ -118,17 +132,64 @@ export function HomeScreen() {
   }, [locationLongitudeRaw]);
 
   const [now, setNow] = useState<Date>(() => new Date());
+  const [generalAzkar, setGeneralAzkar] = useState<GeneralZikrItem[]>([]);
+  const [currentZikr, setCurrentZikr] = useState<GeneralZikrItem | null>(null);
+  const [currentZikrCount, setCurrentZikrCount] = useState<number>(0);
+  const [copied, setCopied] = useState<boolean>(false);
+  const copyResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
-  const istigfarScale = useSharedValue(1);
-  const istigfarGlowOpacity = useSharedValue(0);
+  const tasbihScale = useSharedValue(1);
 
-  const istigfarAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: istigfarScale.value }],
+  const tasbihAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: tasbihScale.value }],
   }));
 
-  const istigfarGlowAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: istigfarGlowOpacity.value,
-  }));
+  const loadGeneralAzkar = useCallback(() => {
+    try {
+      const rows = db.getAllSync<GeneralZikrItem>(
+        `SELECT a.azkar_id, d.content, a.name, c.name AS category_name, atc.count AS target_count
+         FROM azkar a
+         JOIN azkar_description d ON a.azkar_id = d.azkar_id
+         JOIN azkar_to_category atc ON a.azkar_id = atc.azkar_id
+         JOIN category c ON atc.category_id = c.category_id
+         WHERE c.is_daily = 0 AND d.language = 0
+         ORDER BY RANDOM()`
+      );
+      setGeneralAzkar(rows);
+      setCurrentZikr((prev) => {
+        if (rows.length === 0) {
+          return null;
+        }
+        if (prev) {
+          const matching = rows.find((item) => item.azkar_id === prev.azkar_id);
+          if (matching) {
+            return matching;
+          }
+        }
+        const randomIndex = Math.floor(Math.random() * rows.length);
+        return rows[randomIndex];
+      });
+    } catch {
+      setGeneralAzkar([]);
+      setCurrentZikr(null);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadGeneralAzkar();
+    }, [loadGeneralAzkar])
+  );
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimeoutRef.current) {
+        clearTimeout(copyResetTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Update clock every second for the live next-prayer countdown
   useEffect(() => {
@@ -198,30 +259,77 @@ export function HomeScreen() {
     [now, locationLatitude, locationLongitude]
   );
 
-  const handleTapIstigfar = useCallback(() => {
+  const handleNextZikr = useCallback(() => {
+    if (generalAzkar.length === 0) {
+      return;
+    }
     if (hapticsEnabled) {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
-    istigfarScale.value = withSequence(
-      withTiming(0.94, { duration: 120 }),
-      withTiming(1, { duration: 120 })
-    );
-    istigfarGlowOpacity.value = 0.6;
-    istigfarGlowOpacity.value = withTiming(0, { duration: 400 });
-    incrementIstigfar();
-  }, [
-    hapticsEnabled,
-    incrementIstigfar,
-    istigfarGlowOpacity,
-    istigfarScale,
-  ]);
+    setCurrentZikr((prev) => {
+      if (generalAzkar.length === 1) {
+        return generalAzkar[0];
+      }
+      const candidates = prev
+        ? generalAzkar.filter((item) => item.azkar_id !== prev.azkar_id)
+        : generalAzkar;
+      const pool = candidates.length > 0 ? candidates : generalAzkar;
+      const randomIndex = Math.floor(Math.random() * pool.length);
+      return pool[randomIndex];
+    });
+    setCurrentZikrCount(0);
+    setCopied(false);
+  }, [generalAzkar, hapticsEnabled]);
 
-  const handleTapSalawat = useCallback(() => {
+  const handleTapTasbih = useCallback(() => {
+    if (!currentZikr) {
+      return;
+    }
+    const target = currentZikr.target_count;
+    const nextCount =
+      target !== null && target > 0
+        ? currentZikrCount < target
+          ? currentZikrCount + 1
+          : 0
+        : currentZikrCount + 1;
+
+    if (hapticsEnabled) {
+      if (
+        (target !== null && target > 0 && nextCount === target) ||
+        ((target === null || target <= 0) &&
+          nextCount > 0 &&
+          nextCount % 33 === 0)
+      ) {
+        void Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success
+        );
+      } else {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+    }
+    tasbihScale.value = withSequence(
+      withTiming(0.98, { duration: 100 }),
+      withTiming(1, { duration: 100 })
+    );
+    setCurrentZikrCount(nextCount);
+  }, [currentZikr, currentZikrCount, hapticsEnabled, tasbihScale]);
+
+  const handleCopyZikr = useCallback(() => {
+    if (!currentZikr) {
+      return;
+    }
     if (hapticsEnabled) {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
-    incrementSalawat();
-  }, [hapticsEnabled, incrementSalawat]);
+    void Clipboard.setStringAsync(currentZikr.content).catch(() => {});
+    setCopied(true);
+    if (copyResetTimeoutRef.current) {
+      clearTimeout(copyResetTimeoutRef.current);
+    }
+    copyResetTimeoutRef.current = setTimeout(() => {
+      setCopied(false);
+    }, 1200);
+  }, [currentZikr, hapticsEnabled]);
 
   const handleViewAllAzkar = useCallback(() => {
     navigation.navigate('Azkar', { screen: 'AzkarList' });
@@ -284,72 +392,242 @@ export function HomeScreen() {
           </View>
         </View>
 
-        {/* Central Circular Istigfar Counter */}
-        <View style={styles.istigfarSection}>
-          <Animated.View
-            style={[styles.istigfarAnimatedWrap, istigfarAnimatedStyle]}
-          >
-            <Pressable
-              onPress={handleTapIstigfar}
-              style={[
-                styles.istigfarCircleButton,
-                colorStyles.istigfarCircleButton,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={`استغفر الله، العداد الحالي ${istigfar}`}
-            >
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.istigfarGlowRing,
-                  colorStyles.istigfarGlowRing,
-                  istigfarGlowAnimatedStyle,
-                ]}
-              />
-              <View
-                pointerEvents="none"
-                style={[styles.istigfarInnerRing, colorStyles.istigfarInnerRing]}
-              />
-              <HandsPraying size={28} weight="fill" color={colors.primary} />
-              <Text style={[styles.istigfarLabel, colorStyles.istigfarLabel]}>
-                استغفر الله
-              </Text>
-              <AnimatedCounterText
-                key={istigfar}
-                value={istigfar}
-                style={[styles.istigfarCount, colorStyles.istigfarCount]}
-              />
-            </Pressable>
-          </Animated.View>
-        </View>
+        {/* Random Zikr Card — Islamic Art Illuminated Frame */}
+        <View style={styles.randomZikrSection}>
+          <View style={[styles.randomZikrCard, colorStyles.randomZikrCard]}>
+            <View style={styles.randomZikrHeaderRow}>
+              <View style={[styles.featuredBadge, colorStyles.featuredBadge]}>
+                <KhatamStarIcon
+                  size={14}
+                  color={mode === 'dark' ? colors.primaryLight : colors.primary}
+                />
+                <Text
+                  style={[
+                    styles.featuredBadgeText,
+                    colorStyles.featuredBadgeText,
+                  ]}
+                >
+                  ذكر مختار
+                </Text>
+              </View>
 
-        {/* Compact Daily Salawat Counter Card */}
-        <TouchableOpacity
-          onPress={handleTapSalawat}
-          activeOpacity={0.85}
-          style={[styles.salawatCard, colorStyles.salawatCard]}
-          accessibilityRole="button"
-          accessibilityLabel={`الصلاة على النبي ﷺ، العداد الحالي ${salawat}`}
-        >
-          <View style={styles.salawatLabelGroup}>
-            <View style={[styles.salawatIconBadge, colorStyles.salawatIconBadge]}>
-              <Sparkle size={18} weight="duotone" color={colors.gold} />
+              <TouchableOpacity
+                onPress={handleNextZikr}
+                disabled={generalAzkar.length <= 1}
+                activeOpacity={0.75}
+                style={[
+                  styles.anotherZikrButton,
+                  colorStyles.anotherZikrButton,
+                  generalAzkar.length <= 1 && styles.anotherZikrButtonDisabled,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="ذكر آخر"
+              >
+                <ArrowsClockwise
+                  size={15}
+                  weight="regular"
+                  color={
+                    mode === 'dark'
+                      ? colors.textMuted
+                      : PALETTE_ON_SURFACE_SECONDARY
+                  }
+                />
+                <Text
+                  style={[
+                    styles.anotherZikrText,
+                    colorStyles.anotherZikrText,
+                  ]}
+                >
+                  ذكر آخر
+                </Text>
+              </TouchableOpacity>
             </View>
-            <View style={styles.salawatTextGroup}>
-              <Text style={[styles.salawatTitle, colorStyles.salawatTitle]}>
-                اللهم صلِّ على نبينا محمد ﷺ
-              </Text>
-              <Text style={[styles.salawatSubtitle, colorStyles.salawatSubtitle]}>
-                اضغط للتسبيح اليومي
-              </Text>
+
+            {/* Illuminated Sanctuary Panel */}
+            <View style={[styles.sanctuaryFrame, colorStyles.sanctuaryFrame]}>
+              <IslamicRosetteWatermark
+                size={184}
+                primaryColor={
+                  mode === 'dark' ? colors.primaryLight : colors.primary
+                }
+                goldColor={colors.gold}
+                opacity={mode === 'dark' ? 0.11 : 0.08}
+              />
+              <IslamicCornerOrnaments
+                color={colors.gold}
+                opacity={mode === 'dark' ? 0.42 : 0.55}
+              />
+
+              {currentZikr ? (
+                <Animated.View
+                  key={currentZikr.azkar_id}
+                  entering={FadeIn.duration(220)}
+                  style={styles.sanctuaryContent}
+                >
+                  <IslamicOrnamentalDivider
+                    goldColor={colors.gold}
+                    accentColor={
+                      mode === 'dark' ? colors.primaryLight : colors.primary
+                    }
+                  />
+
+                  <Text
+                    style={[styles.randomZikrText, colorStyles.randomZikrText]}
+                  >
+                    {currentZikr.content}
+                  </Text>
+
+                  <View style={styles.sanctuaryMetaGroup}>
+                    {currentZikr.name ? (
+                      <Text
+                        style={[
+                          styles.randomZikrSource,
+                          colorStyles.randomZikrSource,
+                        ]}
+                      >
+                        {currentZikr.name}
+                      </Text>
+                    ) : null}
+
+                    <View
+                      style={[
+                        styles.categoryOriginPill,
+                        colorStyles.categoryOriginPill,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.categoryOriginText,
+                          colorStyles.categoryOriginText,
+                        ]}
+                      >
+                        {currentZikr.category_name}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <IslamicOrnamentalDivider
+                    goldColor={colors.gold}
+                    accentColor={
+                      mode === 'dark' ? colors.primaryLight : colors.primary
+                    }
+                  />
+                </Animated.View>
+              ) : (
+                <View style={styles.emptySanctuary}>
+                  <Text
+                    style={[
+                      styles.emptySanctuaryText,
+                      colorStyles.randomZikrSource,
+                    ]}
+                  >
+                    لا توجد أذكار في الأقسام العامة بعد
+                  </Text>
+                  <TouchableOpacity
+                    onPress={handleViewAllAzkar}
+                    activeOpacity={0.8}
+                    style={[
+                      styles.emptySanctuaryButton,
+                      colorStyles.featuredBadge,
+                    ]}
+                    accessibilityRole="button"
+                  >
+                    <Text
+                      style={[
+                        styles.featuredBadgeText,
+                        colorStyles.featuredBadgeText,
+                      ]}
+                    >
+                      استعراض الأذكار
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
+
+            {currentZikr ? (
+              <View style={styles.randomZikrActionsRow}>
+                <Animated.View
+                  style={[styles.tasbihButtonWrap, tasbihAnimatedStyle]}
+                >
+                  <Pressable
+                    onPress={handleTapTasbih}
+                    style={({ pressed }) => [
+                      styles.tasbihButton,
+                      colorStyles.tasbihButton,
+                      pressed && colorStyles.tasbihButtonPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      currentZikr.target_count !== null &&
+                      currentZikr.target_count > 0
+                        ? `سبّح الآن، ${currentZikrCount} من ${currentZikr.target_count}`
+                        : `سبّح الآن، ${currentZikrCount}`
+                    }
+                  >
+                    <Text style={styles.tasbihButtonLabel}>سبّح الآن</Text>
+                    <View
+                      style={[
+                        styles.tasbihCountPill,
+                        currentZikr.target_count !== null &&
+                          currentZikr.target_count > 0 &&
+                          currentZikrCount === currentZikr.target_count &&
+                          colorStyles.tasbihCountPillCompleted,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.tasbihCountText,
+                          currentZikr.target_count !== null &&
+                            currentZikr.target_count > 0 &&
+                            currentZikrCount === currentZikr.target_count &&
+                            colorStyles.tasbihCountTextCompleted,
+                        ]}
+                      >
+                        {currentZikr.target_count !== null &&
+                        currentZikr.target_count > 0
+                          ? `${toArabicDigits(currentZikrCount)} / ${toArabicDigits(currentZikr.target_count)}`
+                          : toArabicDigits(currentZikrCount)}
+                      </Text>
+                    </View>
+                  </Pressable>
+                </Animated.View>
+
+                <TouchableOpacity
+                  onPress={handleCopyZikr}
+                  activeOpacity={0.8}
+                  style={[
+                    styles.copyButton,
+                    colorStyles.copyButton,
+                    copied && colorStyles.copyButtonActive,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="نسخ الذكر"
+                >
+                  {copied ? (
+                    <Check
+                      size={18}
+                      weight="bold"
+                      color={
+                        mode === 'dark' ? colors.primaryLight : colors.primary
+                      }
+                    />
+                  ) : (
+                    <Copy
+                      size={18}
+                      weight="regular"
+                      color={
+                        mode === 'dark'
+                          ? colors.textMuted
+                          : PALETTE_ON_SURFACE_SECONDARY
+                      }
+                    />
+                  )}
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
-          <View style={[styles.salawatCountPill, colorStyles.salawatCountPill]}>
-            <Text style={[styles.salawatCountText, colorStyles.salawatCountText]}>
-              {salawat}
-            </Text>
-          </View>
-        </TouchableOpacity>
+        </View>
 
         {/* Quick Azkar Categories Horizontal Row */}
         <View style={styles.quickSection}>
@@ -422,6 +700,10 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
   const onAccentContainer = isDark ? colors.gold : PALETTE_ON_ACCENT_CONTAINER;
   const surfaceMuted = isDark ? '#1A2B23' : PALETTE_SURFACE_MUTED;
   const accentPrimary = isDark ? colors.primaryLight : colors.primary;
+  const onSurfaceSecondary = isDark
+    ? colors.textMuted
+    : PALETTE_ON_SURFACE_SECONDARY;
+  const primaryPress = isDark ? '#145C38' : '#093822';
 
   return StyleSheet.create({
     container: {
@@ -447,42 +729,60 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
     cityText: {
       color: colors.textMuted,
     },
-    istigfarCircleButton: {
+    randomZikrCard: {
       backgroundColor: colors.card,
-      borderColor: colors.border,
+      borderColor: isDark ? '#273A30' : '#DFD5BF',
       shadowColor: colors.primary,
     },
-    istigfarInnerRing: {
-      borderColor: accentContainer,
+    sanctuaryFrame: {
+      backgroundColor: isDark ? '#15251E' : '#FCF9F2',
+      borderColor: isDark
+        ? 'rgba(212, 175, 55, 0.24)'
+        : 'rgba(201, 162, 39, 0.28)',
     },
-    istigfarGlowRing: {
-      borderColor: colors.gold,
-    },
-    istigfarLabel: {
-      color: colors.textMuted,
-    },
-    istigfarCount: {
-      color: accentPrimary,
-    },
-    salawatCard: {
-      backgroundColor: colors.card,
-      borderColor: colors.border,
-      shadowColor: colors.primary,
-    },
-    salawatIconBadge: {
-      backgroundColor: accentContainer,
-    },
-    salawatTitle: {
-      color: colors.text,
-    },
-    salawatSubtitle: {
-      color: colors.textMuted,
-    },
-    salawatCountPill: {
+    featuredBadge: {
       backgroundColor: primaryContainer,
     },
-    salawatCountText: {
+    featuredBadgeText: {
       color: accentPrimary,
+    },
+    anotherZikrButton: {
+      backgroundColor: surfaceMuted,
+    },
+    anotherZikrText: {
+      color: onSurfaceSecondary,
+    },
+    randomZikrText: {
+      color: colors.text,
+    },
+    randomZikrSource: {
+      color: colors.textMuted,
+    },
+    categoryOriginPill: {
+      backgroundColor: accentContainer,
+    },
+    categoryOriginText: {
+      color: onAccentContainer,
+    },
+    tasbihButton: {
+      backgroundColor: colors.primary,
+    },
+    tasbihButtonPressed: {
+      backgroundColor: primaryPress,
+    },
+    tasbihCountPillCompleted: {
+      backgroundColor: accentContainer,
+    },
+    tasbihCountTextCompleted: {
+      color: onAccentContainer,
+    },
+    copyButton: {
+      backgroundColor: surfaceMuted,
+      borderColor: colors.border,
+    },
+    copyButtonActive: {
+      backgroundColor: primaryContainer,
+      borderColor: accentPrimary,
     },
     sectionTitle: {
       color: colors.text,
@@ -579,111 +879,160 @@ const styles = StyleSheet.create({
     fontSize: 15,
     writingDirection: 'rtl',
   },
-  istigfarSection: {
+  randomZikrSection: {
     flex: 1,
-    alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 8,
+    paddingVertical: 6,
   },
-  istigfarAnimatedWrap: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  istigfarCircleButton: {
-    width: 268,
-    height: 268,
-    borderRadius: 134,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.08,
-    shadowRadius: 24,
-    elevation: 5,
-  },
-  istigfarInnerRing: {
-    position: 'absolute',
-    top: 16,
-    bottom: 16,
-    left: 16,
-    right: 16,
-    borderRadius: 118,
-    borderWidth: 2,
-  },
-  istigfarGlowRing: {
-    position: 'absolute',
-    top: -1,
-    bottom: -1,
-    left: -1,
-    right: -1,
-    borderRadius: 134,
-    borderWidth: 2.5,
-  },
-  istigfarLabel: {
-    ...typography.headlineMd,
-    writingDirection: 'rtl',
-  },
-  istigfarCount: {
-    ...typography.displayXlMobile,
-  },
-  salawatCard: {
+  randomZikrCard: {
     borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    padding: 16,
     borderWidth: 1,
+    gap: 14,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.07,
+    shadowRadius: 18,
+    elevation: 3,
+  },
+  randomZikrHeaderRow: {
     direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    elevation: 2,
+    gap: 8,
   },
-  salawatLabelGroup: {
+  featuredBadge: {
     direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    flex: 1,
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
   },
-  salawatIconBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  featuredBadgeText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    writingDirection: 'rtl',
+  },
+  anotherZikrButton: {
+    direction: 'rtl',
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  anotherZikrButtonDisabled: {
+    opacity: 0.5,
+  },
+  anotherZikrText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
+    writingDirection: 'rtl',
+  },
+  sanctuaryFrame: {
+    position: 'relative',
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 20,
+    paddingHorizontal: 18,
+    overflow: 'hidden',
+    minHeight: 168,
     justifyContent: 'center',
   },
-  salawatTextGroup: {
-    flex: 1,
-    gap: 2,
+  sanctuaryContent: {
+    alignItems: 'center',
+    gap: 12,
   },
-  salawatTitle: {
-    fontFamily: fontFamilies.cairoSemiBold,
-    fontSize: 15,
-    textAlign: 'right',
+  randomZikrText: {
+    ...typography.bodyAzkar,
+    lineHeight: 35,
+    textAlign: 'center',
     writingDirection: 'rtl',
   },
-  salawatSubtitle: {
+  sanctuaryMetaGroup: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  randomZikrSource: {
     fontFamily: fontFamilies.tajawalRegular,
-    fontSize: 12,
-    textAlign: 'right',
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
     writingDirection: 'rtl',
   },
-  salawatCountPill: {
-    minWidth: 48,
+  categoryOriginPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  categoryOriginText: {
+    fontFamily: fontFamilies.cairoSemiBold,
+    fontSize: 11,
+    lineHeight: 16,
+    writingDirection: 'rtl',
+  },
+  emptySanctuary: {
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+  },
+  emptySanctuaryText: {
+    fontFamily: fontFamilies.tajawalMedium,
+    fontSize: 15,
+    textAlign: 'center',
+    writingDirection: 'rtl',
+  },
+  emptySanctuaryButton: {
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 999,
+  },
+  randomZikrActionsRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  tasbihButtonWrap: {
+    flex: 1,
+  },
+  tasbihButton: {
+    direction: 'rtl',
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 999,
   },
-  salawatCountText: {
-    fontFamily: fontFamilies.cairoBold,
-    fontSize: 16,
+  tasbihButtonLabel: {
+    ...typography.labelMd,
+    color: '#FFFFFF',
+    writingDirection: 'rtl',
+  },
+  tasbihCountPill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  tasbihCountText: {
+    ...typography.labelSm,
+    fontFamily: fontFamilies.cairoSemiBold,
     fontVariant: ['tabular-nums'],
+    color: '#FFFFFF',
+  },
+  copyButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   quickSection: {
     marginTop: 'auto',

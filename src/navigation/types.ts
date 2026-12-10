@@ -8,6 +8,9 @@ export type AzkarStackParamList = {
 export type SettingsStackParamList = {
   SettingsMain: undefined;
   NotificationManagement: undefined;
+  AddNotification: undefined;
+  SavedAddresses: undefined;
+  DevTools: undefined;
 };
 
 export type RootTabParamList = {

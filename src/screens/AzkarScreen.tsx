@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   ListRenderItem,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, {
@@ -19,11 +19,14 @@ import * as Haptics from 'expo-haptics';
 import {
   Bed,
   BookOpenText,
+  CaretLeft,
   HandsPraying,
   MagnifyingGlass,
   MoonStars,
   Mosque,
   Plus,
+  Sparkle,
+  Sun,
   SunHorizon,
   X,
   type Icon as PhosphorIcon,
@@ -34,20 +37,24 @@ import {
   insertZikr,
   type NewZikrInput,
 } from '../db/database';
+import { AzkarProgressService } from '../services/AzkarProgressService';
 import { useSettings } from '../store/useSettings';
 import type { ThemeColors } from '../theme/colors';
 import { useTheme } from '../theme/ThemeProvider';
 import { fontFamilies, typography } from '../theme/typography';
 import AddZikrModal from '../components/AddZikrModal';
 import Header from '../components/Header';
+import { CategoryStarWatermark } from '../components/IslamicCardArt';
 import type { AzkarStackParamList } from '../navigation/types';
 import { toArabicDigits } from '../utils/arabicDigits';
 
 interface CategorySummary {
   category_id: number;
   name: string;
-  language: number;
+  is_daily: number;
   count: number;
+  completedCount: number;
+  completionPercentage: number;
 }
 
 interface CategoryCountRow {
@@ -58,14 +65,14 @@ interface CategoryCountRow {
 interface AzkarSearchResult {
   azkar_id: number;
   category_id: number;
-  count: number;
+  count: number | null;
+  is_daily: number;
   content: string;
   name: string | null;
   category_name: string;
 }
 
 const HORIZONTAL_PADDING = 20;
-const GRID_GAP = 14;
 
 // Stitch design system surface tints complementing src/theme/colors.ts
 const PALETTE_PRIMARY_CONTAINER = '#E6F0EA';
@@ -73,18 +80,26 @@ const PALETTE_ACCENT_CONTAINER = '#FFEFCE';
 const PALETTE_ON_ACCENT_CONTAINER = '#3D2E00';
 const PALETTE_SURFACE_MUTED = '#F4F0E8';
 const PALETTE_ON_SURFACE_SECONDARY = '#484741';
+const PALETTE_OUTLINE = '#C9C6BF';
 
 type CategoryBadgeTone = 'accent' | 'primary' | 'muted';
 
 function getCategoryBadgeTone(category: string): CategoryBadgeTone {
   if (
     category.includes('صباح') ||
+    category.includes('استيقاظ') ||
     category.includes('دعاء') ||
-    category.includes('أدعية')
+    category.includes('أدعية') ||
+    category.includes('عامة')
   ) {
     return 'accent';
   }
-  if (category.includes('مساء') || category.includes('صلاة')) {
+  if (
+    category.includes('مساء') ||
+    category.includes('صلاة') ||
+    category.includes('استغفار') ||
+    category.includes('تسبيح')
+  ) {
     return 'primary';
   }
   return 'muted';
@@ -95,27 +110,85 @@ function getCategoryBadgeTone(category: string): CategoryBadgeTone {
  */
 function getCategoryIcon(category: string): PhosphorIcon {
   if (category.includes('صباح')) return SunHorizon;
+  if (category.includes('استيقاظ')) return Sun;
   if (category.includes('مساء')) return MoonStars;
   if (category.includes('نوم')) return Bed;
   if (category.includes('صلاة')) return Mosque;
-  if (category.includes('دعاء') || category.includes('أدعية')) {
+  if (category.includes('استغفار') || category.includes('تسبيح')) return Sparkle;
+  if (
+    category.includes('دعاء') ||
+    category.includes('أدعية') ||
+    category.includes('عامة')
+  ) {
     return HandsPraying;
   }
   return BookOpenText;
 }
 
-function formatDhikrCountLabel(count: number): string {
+function getCategorySubtitle(category: string, isDaily: boolean): string {
+  if (category.includes('صباح')) return 'حصن المسلم وبداية يوم مبارك';
+  if (category.includes('مساء')) return 'طمأنينة وسكينة قبل الغروب';
+  if (category.includes('نوم')) return 'أدعية السكينة والحفظ قبل المنام';
+  if (category.includes('صلاة')) return 'الاستغفار والتسبيح والتهليل بعد الفريضة';
+  if (category.includes('استيقاظ')) return 'الحمد والشكر على نعمة الحياة والعافية';
+  if (category.includes('استغفار') || category.includes('تسبيح')) {
+    return 'كلمات خفيفات في الذكر والاستغفار';
+  }
+  if (
+    category.includes('دعاء') ||
+    category.includes('أدعية') ||
+    category.includes('عامة')
+  ) {
+    return 'جوامع الدعاء من القرآن والسنة النبوية';
+  }
+  return isDaily
+    ? 'أذكار يومية مضافة لقائمة المتابعة'
+    : 'أذكار وأدعية عامة للتذكير';
+}
+
+const ARABIC_DIACRITICS_REGEX = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
+
+/**
+ * Strips Arabic diacritics and normalizes hamza/alef/taa-marbuta forms so
+ * plain-text queries match vocalized dhikr entries.
+ */
+function normalizeArabicForSearch(value: string): string {
+  return value
+    .replace(ARABIC_DIACRITICS_REGEX, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function formatDhikrCountLabel(count: number, categoryName: string): string {
   const arCount = toArabicDigits(count);
-  if (count >= 11) {
-    return `${arCount} ذكراً`;
+  const isDuaCategory =
+    categoryName.includes('دعاء') || categoryName.includes('أدعية');
+
+  if (isDuaCategory) {
+    if (count === 0) return 'لا توجد أدعية';
+    if (count === 1) return 'دعاء واحد';
+    if (count === 2) return 'دعاءان';
+    if (count >= 11) return `${arCount} دعاءً`;
+    return `${arCount} أدعية`;
   }
-  if (count >= 3) {
-    return `${arCount} أذكار`;
-  }
-  if (count === 2) {
-    return 'ذكران';
-  }
-  return `${arCount} ذكر`;
+
+  if (count === 0) return 'لا توجد أذكار';
+  if (count === 1) return 'ذكر واحد';
+  if (count === 2) return 'ذكران';
+  if (count >= 11) return `${arCount} ذكراً`;
+  return `${arCount} أذكار`;
+}
+
+function formatDurationLabel(count: number): string {
+  const minutes = Math.max(1, Math.ceil(count / 2));
+  if (minutes === 1) return 'دقيقة واحدة';
+  if (minutes === 2) return 'دقيقتان';
+  if (minutes >= 11) return `${toArabicDigits(minutes)} دقيقة`;
+  return `${toArabicDigits(minutes)} دقائق`;
 }
 
 export function AzkarScreen() {
@@ -127,19 +200,18 @@ export function AzkarScreen() {
 
   const navigation =
     useNavigation<NativeStackNavigationProp<AzkarStackParamList>>();
-  const { width } = useWindowDimensions();
   const vibrationEnabled = useSettings((state) => state.haptics === 'true');
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedQuery, setDebouncedQuery] = useState<string>('');
   const [categories, setCategories] = useState<CategorySummary[]>([]);
+  const [allCategories, setAllCategories] = useState<CategoryRow[]>([]);
   const [searchResults, setSearchResults] = useState<AzkarSearchResult[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isAddModalVisible, setIsAddModalVisible] = useState<boolean>(false);
   const [refreshKey, setRefreshKey] = useState<number>(0);
 
   const isSearching = debouncedQuery.length > 0;
-  const cardWidth = (width - HORIZONTAL_PADDING * 2 - GRID_GAP) / 2;
 
   // Debounce search input by 300ms
   useEffect(() => {
@@ -156,38 +228,76 @@ export function AzkarScreen() {
   const fetchAzkarData = useCallback(() => {
     setLoading(true);
     try {
+      const categoryRows = db.getAllSync<CategoryRow>(
+        'SELECT category_id, name, is_daily FROM category ORDER BY category_id ASC'
+      );
+      setAllCategories(categoryRows);
+
       if (debouncedQuery.length === 0) {
-        const categoryRows = db.getAllSync<CategoryRow>(
-          'SELECT * FROM category'
-        );
         const countRows = db.getAllSync<CategoryCountRow>(
-          'SELECT category_id, COUNT(*) AS count FROM azkar GROUP BY category_id'
+          'SELECT category_id, COUNT(*) AS count FROM azkar_to_category GROUP BY category_id'
         );
         const countByCategory = new Map<number, number>();
         for (const row of countRows) {
           countByCategory.set(row.category_id, row.count);
         }
 
-        const merged: CategorySummary[] = categoryRows.map((cat) => ({
-          category_id: cat.category_id,
-          name: cat.name,
-          language: cat.language,
-          count: countByCategory.get(cat.category_id) ?? 0,
-        }));
+        const merged: CategorySummary[] = categoryRows.map((cat) => {
+          const total = countByCategory.get(cat.category_id) ?? 0;
+          if (cat.is_daily !== 1) {
+            return {
+              category_id: cat.category_id,
+              name: cat.name,
+              is_daily: cat.is_daily,
+              count: total,
+              completedCount: 0,
+              completionPercentage: 0,
+            };
+          }
+
+          const completionPercentage = AzkarProgressService.getCategoryProgress(
+            cat.category_id
+          );
+          const details = AzkarProgressService.getCategoryProgressDetails(
+            cat.category_id
+          );
+          return {
+            category_id: cat.category_id,
+            name: cat.name,
+            is_daily: cat.is_daily,
+            count: total || details.total,
+            completedCount: details.completed,
+            completionPercentage,
+          };
+        });
         setCategories(merged);
       } else {
-        const pattern = `%${debouncedQuery}%`;
         const rows = db.getAllSync<AzkarSearchResult>(
-          `SELECT a.azkar_id, a.category_id, a.count, d.content, d.name, c.name AS category_name
+          `SELECT a.azkar_id, atc.category_id, atc.count, c.is_daily, d.content, a.name, c.name AS category_name
            FROM azkar a
            JOIN azkar_description d ON a.azkar_id = d.azkar_id
-           JOIN category c ON a.category_id = c.category_id
+           JOIN azkar_to_category atc ON a.azkar_id = atc.azkar_id
+           JOIN category c ON atc.category_id = c.category_id
            WHERE d.language = 0
-             AND (d.name LIKE ? OR d.content LIKE ? OR c.name LIKE ?)
-           ORDER BY a.azkar_id ASC`,
-          [pattern, pattern, pattern]
+           ORDER BY a.azkar_id ASC`
         );
-        setSearchResults(rows);
+        const normalizedQuery = normalizeArabicForSearch(debouncedQuery);
+        const filtered =
+          normalizedQuery.length === 0
+            ? []
+            : rows.filter((row) => {
+                const name = normalizeArabicForSearch(row.name ?? '');
+                const content = normalizeArabicForSearch(row.content ?? '');
+                const categoryName = normalizeArabicForSearch(
+                  row.category_name ?? ''
+                );
+                return (
+                  name.includes(normalizedQuery) ||
+                  content.includes(normalizedQuery) ||
+                  categoryName.includes(normalizedQuery)
+                );
+              });
+        setSearchResults(filtered);
       }
     } finally {
       setLoading(false);
@@ -213,7 +323,12 @@ export function AzkarScreen() {
 
   const handleClearSearch = useCallback(() => {
     setSearchQuery('');
+    setDebouncedQuery('');
   }, []);
+
+  const handleSubmitSearch = useCallback(() => {
+    setDebouncedQuery(searchQuery.trim());
+  }, [searchQuery]);
 
   const handleOpenAddModal = useCallback(() => {
     setIsAddModalVisible(true);
@@ -237,11 +352,6 @@ export function AzkarScreen() {
     [vibrationEnabled]
   );
 
-  const categoryNames = useMemo(
-    () => categories.map((item) => item.name),
-    [categories]
-  );
-
   const isDark = mode === 'dark';
 
   const renderCategoryItem: ListRenderItem<CategorySummary> = useCallback(
@@ -249,6 +359,13 @@ export function AzkarScreen() {
       const CategoryIcon = getCategoryIcon(item.name);
       const badgeTone = getCategoryBadgeTone(item.name);
       const staggerDelay = Math.min(index * 40, 400);
+
+      const cardAccentBorderStyle =
+        badgeTone === 'accent'
+          ? colorStyles.categoryCardAccentBorder
+          : badgeTone === 'primary'
+            ? colorStyles.categoryCardPrimaryBorder
+            : colorStyles.categoryCardMutedBorder;
 
       const badgeStyle =
         badgeTone === 'accent'
@@ -270,6 +387,45 @@ export function AzkarScreen() {
               ? colors.textMuted
               : PALETTE_ON_SURFACE_SECONDARY;
 
+      const watermarkColor =
+        badgeTone === 'accent'
+          ? colors.gold
+          : badgeTone === 'primary'
+            ? isDark
+              ? colors.primaryLight
+              : colors.primary
+            : isDark
+              ? colors.textMuted
+              : PALETTE_ON_SURFACE_SECONDARY;
+
+      const watermarkOpacity =
+        badgeTone === 'accent'
+          ? isDark
+            ? 0.12
+            : 0.08
+          : badgeTone === 'primary'
+            ? isDark
+              ? 0.11
+              : 0.07
+            : isDark
+              ? 0.09
+              : 0.06;
+
+      const isDaily = item.is_daily === 1;
+      const isCompleted =
+        isDaily && item.count > 0 && item.completedCount >= item.count;
+      const hasProgress = isDaily && item.completedCount > 0 && !isCompleted;
+
+      const subtitle = getCategorySubtitle(item.name, isDaily);
+      const countLabel = formatDhikrCountLabel(item.count, item.name);
+      const secondaryMetaLabel = !isDaily
+        ? 'متجدد'
+        : isCompleted
+          ? 'مكتمل'
+          : hasProgress
+            ? `${toArabicDigits(item.completedCount)}/${toArabicDigits(item.count)} مكتمل`
+            : formatDurationLabel(item.count);
+
       return (
         <Animated.View
           entering={FadeInDown.duration(300).delay(staggerDelay)}
@@ -277,33 +433,79 @@ export function AzkarScreen() {
           <TouchableOpacity
             onPress={() => handleOpenCategory(item.category_id)}
             activeOpacity={0.8}
-            style={[styles.categoryCard, colorStyles.categoryCard, { width: cardWidth }]}
+            style={[
+              styles.categoryCard,
+              colorStyles.categoryCard,
+              cardAccentBorderStyle,
+            ]}
             accessibilityRole="button"
+            accessibilityLabel={`${item.name}، ${countLabel}، ${secondaryMetaLabel}`}
           >
-            <View style={[styles.iconBox, badgeStyle]}>
-              <CategoryIcon
-                size={22}
-                weight="duotone"
-                color={iconColor}
-              />
+            <CategoryStarWatermark
+              color={watermarkColor}
+              opacity={watermarkOpacity}
+            />
+
+            <View style={styles.cardMainRow}>
+              <View style={[styles.iconBox, badgeStyle]}>
+                <CategoryIcon
+                  size={24}
+                  weight="duotone"
+                  color={iconColor}
+                />
+              </View>
+
+              <View style={styles.categoryTextGroup}>
+                <Text
+                  style={[styles.categoryTitle, colorStyles.categoryTitle]}
+                  numberOfLines={1}
+                >
+                  {item.name}
+                </Text>
+                <Text
+                  style={[styles.categorySubtitle, colorStyles.categorySubtitle]}
+                  numberOfLines={1}
+                >
+                  {subtitle}
+                </Text>
+                <View style={styles.metaRow}>
+                  <Text style={[styles.metaText, colorStyles.metaText]}>
+                    {countLabel}
+                  </Text>
+                  <Text
+                    style={[styles.metaDot, colorStyles.metaDot]}
+                    aria-hidden
+                  >
+                    •
+                  </Text>
+                  <Text
+                    style={[
+                      styles.metaText,
+                      isCompleted
+                        ? colorStyles.metaTextCompleted
+                        : hasProgress
+                          ? colorStyles.metaTextProgress
+                          : colorStyles.metaText,
+                    ]}
+                  >
+                    {secondaryMetaLabel}
+                  </Text>
+                </View>
+              </View>
             </View>
-            <View style={styles.categoryTextGroup}>
-              <Text
-                style={[styles.categoryTitle, colorStyles.categoryTitle]}
-                numberOfLines={2}
-              >
-                {item.name}
-              </Text>
-              <Text style={[styles.countText, colorStyles.countText]}>
-                {formatDhikrCountLabel(item.count)}
-              </Text>
+
+            <View style={[styles.chevronCircle, colorStyles.chevronCircle]}>
+              <CaretLeft
+                size={18}
+                weight="bold"
+                color={isDark ? colors.textMuted : PALETTE_ON_SURFACE_SECONDARY}
+              />
             </View>
           </TouchableOpacity>
         </Animated.View>
       );
     },
     [
-      cardWidth,
       colorStyles,
       colors.gold,
       colors.primary,
@@ -341,11 +543,13 @@ export function AzkarScreen() {
                   {item.category_name}
                 </Text>
               </View>
-              <View style={[styles.searchCountPill, colorStyles.searchCountPill]}>
-                <Text
-                  style={[styles.searchResultCount, colorStyles.searchResultCount]}
-                >{`${toArabicDigits(item.count)}×`}</Text>
-              </View>
+              {item.is_daily === 1 && item.count !== null ? (
+                <View style={[styles.searchCountPill, colorStyles.searchCountPill]}>
+                  <Text
+                    style={[styles.searchResultCount, colorStyles.searchResultCount]}
+                  >{`${toArabicDigits(item.count)}×`}</Text>
+                </View>
+              ) : null}
             </View>
             {item.name && item.name.trim().length > 0 ? (
               <Text
@@ -372,11 +576,11 @@ export function AzkarScreen() {
     () => (
       <View style={styles.emptyContainer}>
         <Text style={[styles.emptyText, colorStyles.emptyText]}>
-          لا توجد أذكار في هذا القسم
+          {isSearching ? 'لا توجد نتائج مطابقة للبحث' : 'لا توجد أذكار في هذا القسم'}
         </Text>
       </View>
     ),
-    [colorStyles]
+    [colorStyles, isSearching]
   );
 
   return (
@@ -407,6 +611,7 @@ export function AzkarScreen() {
           style={[styles.searchInput, colorStyles.searchInput]}
           textAlign="right"
           returnKeyType="search"
+          onSubmitEditing={handleSubmitSearch}
           autoCorrect={false}
         />
         {searchQuery.length > 0 ? (
@@ -427,8 +632,9 @@ export function AzkarScreen() {
         </View>
       ) : isSearching ? (
         <Animated.FlatList
+          key="search-results-list"
           data={searchResults}
-          keyExtractor={(item) => String(item.azkar_id)}
+          keyExtractor={(item) => `${item.azkar_id}-${item.category_id}`}
           renderItem={renderSearchItem}
           itemLayoutAnimation={LinearTransition.duration(250)}
           contentContainerStyle={styles.searchListContent}
@@ -437,14 +643,12 @@ export function AzkarScreen() {
           showsVerticalScrollIndicator={false}
         />
       ) : (
-        <Animated.FlatList
+        <FlatList
+          key="categories-list"
           data={categories}
           keyExtractor={(item) => String(item.category_id)}
           renderItem={renderCategoryItem}
-          itemLayoutAnimation={LinearTransition.duration(250)}
-          numColumns={2}
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
+          contentContainerStyle={styles.listContent}
           ListEmptyComponent={renderEmptyState}
           showsVerticalScrollIndicator={false}
         />
@@ -452,7 +656,7 @@ export function AzkarScreen() {
 
       <AddZikrModal
         visible={isAddModalVisible}
-        categories={categoryNames}
+        categories={allCategories}
         onClose={handleCloseAddModal}
         onSave={handleSaveZikr}
       />
@@ -490,20 +694,47 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
       borderColor: colors.border,
       shadowColor: colors.primary,
     },
+    categoryCardAccentBorder: {
+      borderRightColor: colors.gold,
+    },
+    categoryCardPrimaryBorder: {
+      borderRightColor: colors.primary,
+    },
+    categoryCardMutedBorder: {
+      borderRightColor: isDark ? '#3B4D44' : PALETTE_OUTLINE,
+    },
     iconBoxPrimary: {
       backgroundColor: primaryContainer,
+      borderColor: isDark ? 'rgba(40, 154, 96, 0.25)' : 'rgba(15, 81, 50, 0.15)',
     },
     iconBoxAccent: {
       backgroundColor: accentContainer,
+      borderColor: isDark ? 'rgba(212, 175, 55, 0.25)' : 'rgba(201, 162, 39, 0.2)',
     },
     iconBoxMuted: {
       backgroundColor: surfaceMuted,
+      borderColor: colors.border,
     },
     categoryTitle: {
       color: colors.text,
     },
-    countText: {
+    categorySubtitle: {
+      color: isDark ? colors.textMuted : PALETTE_ON_SURFACE_SECONDARY,
+    },
+    metaText: {
       color: colors.textMuted,
+    },
+    metaTextProgress: {
+      color: accentPrimary,
+    },
+    metaTextCompleted: {
+      color: onAccentContainer,
+    },
+    metaDot: {
+      color: isDark ? colors.border : PALETTE_OUTLINE,
+    },
+    chevronCircle: {
+      backgroundColor: surfaceMuted,
     },
     searchResultCard: {
       backgroundColor: colors.card,
@@ -581,53 +812,88 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  gridContent: {
+  listContent: {
     paddingHorizontal: HORIZONTAL_PADDING,
     paddingBottom: 28,
-    gap: GRID_GAP,
+    gap: 12,
     flexGrow: 1,
   },
-  gridRow: {
-    direction: 'rtl',
-    gap: GRID_GAP,
-    justifyContent: 'flex-start',
-  },
   categoryCard: {
+    position: 'relative',
+    overflow: 'hidden',
     direction: 'rtl',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 16,
-    minHeight: 138,
+    gap: 12,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    borderWidth: 1,
+    borderRightWidth: 4,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 10,
     elevation: 2,
   },
+  cardMainRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    flex: 1,
+    minWidth: 0,
+  },
   iconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginTop: 4,
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'flex-start',
+    flexShrink: 0,
   },
   categoryTextGroup: {
     gap: 4,
-    alignSelf: 'stretch',
+    flex: 1,
+    minWidth: 0,
   },
   categoryTitle: {
-    fontFamily: fontFamilies.cairoBold,
-    fontSize: 17,
-    lineHeight: 24,
+    ...typography.headlineSm,
     textAlign: 'right',
     writingDirection: 'rtl',
   },
-  countText: {
-    ...typography.bodyTabular,
+  categorySubtitle: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 12,
+    lineHeight: 18,
     textAlign: 'right',
     writingDirection: 'rtl',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 4,
+  },
+  metaText: {
+    fontFamily: fontFamilies.cairoMedium,
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+    writingDirection: 'rtl',
+  },
+  metaDot: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  chevronCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   searchListContent: {
     paddingHorizontal: HORIZONTAL_PADDING,

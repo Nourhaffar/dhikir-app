@@ -3,14 +3,13 @@ import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { navigateToTab } from '../navigation/navigationRef';
-import { useSettings } from '../store/useSettings';
 import { useStore } from '../store/useStore';
 import {
   clearGeofenceNotificationContent,
+  DEFAULT_ANDROID_CHANNEL_ID,
   GEOFENCE_REGION_IDENTIFIER,
   GEOFENCE_TASK_NAME,
   ISTIGFAR_CATEGORY_IDENTIFIER,
-  REMINDERS_ANDROID_CHANNEL_ID,
   setGeofenceNotificationContent,
 } from './GeofenceTask';
 import {
@@ -20,6 +19,16 @@ import {
   getNotificationsForAddress,
   type Notification as AddressNotification,
 } from './LocationDB';
+
+export const ISTIGFAR_CHANNEL_ID = 'istigfar-reminder';
+export const ISTIGFAR_CHANNEL_NAME = 'تذكير الاستغفار';
+
+export { DEFAULT_ANDROID_CHANNEL_ID };
+
+export const DEFAULT_ISTIGFAR_NOTIFICATION = {
+  title: 'حان وقت الاستغفار',
+  body: 'أَسْتَغْفِرُ اللَّهَ الْعَظِيمَ وَأَتُوبُ إِلَيْهِ - رطّب لسانك بذكر الله.',
+} as const;
 
 export const NOTIFICATION_CATEGORIES = {
   ISTIGFAR_REMINDER: ISTIGFAR_CATEGORY_IDENTIFIER,
@@ -34,6 +43,34 @@ export const NOTIFICATION_ACTIONS = {
 export const REMINDER_IDENTIFIERS = {
   ISTIGFAR_DAILY: 'istigfar_reminder_daily',
 } as const;
+
+export interface DailyTimeTriggerConfig {
+  hour: number;
+  minute: number;
+  repeats?: boolean;
+  weekday?: number;
+}
+
+export interface IntervalTriggerConfig {
+  seconds: number;
+  repeats?: boolean;
+}
+
+export type ScheduleNotificationTriggerConfig =
+  | Date
+  | DailyTimeTriggerConfig
+  | IntervalTriggerConfig;
+
+export interface ScheduleNotificationConfig {
+  id?: string;
+  title?: string;
+  body?: string;
+  type: 'time' | 'interval';
+  trigger: ScheduleNotificationTriggerConfig;
+  categoryIdentifier?: string;
+  data?: Record<string, unknown>;
+  sound?: boolean;
+}
 
 const PRIMARY_NOTIFICATION_COLOR = '#0F5132';
 
@@ -62,8 +99,24 @@ const ISTIGFAR_CATEGORY_ACTIONS: Notifications.NotificationAction[] = [
   },
 ];
 
+function isIntervalTrigger(
+  trigger: ScheduleNotificationTriggerConfig
+): trigger is IntervalTriggerConfig {
+  return !(trigger instanceof Date) && 'seconds' in trigger;
+}
+
+function computeNextDateForTime(hour: number, minute: number): Date {
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(hour, minute, 0, 0);
+  if (next.getTime() <= now.getTime()) {
+    next.setDate(next.getDate() + 1);
+  }
+  return next;
+}
+
 /**
- * Unified notification service handling both daily time-based reminders
+ * Unified notification service handling time/interval local notifications
  * and location-based geofencing notifications.
  */
 class NotificationServiceClass {
@@ -72,8 +125,8 @@ class NotificationServiceClass {
   private categoriesRegistered = false;
 
   /**
-   * Configures foreground presentation, Android channel, interactive categories,
-   * notification permissions, and response listeners on startup.
+   * Configures foreground presentation, Android 'istigfar-reminder' channel (MAX importance),
+   * interactive categories, notification permissions, and response listeners on startup.
    */
   public async init(): Promise<void> {
     if (Platform.OS === 'web') {
@@ -82,7 +135,15 @@ class NotificationServiceClass {
 
     try {
       this.configureNotificationHandler();
-      await this.configureAndroidChannelAsync();
+
+      if (Platform.OS === 'android') {
+        const channel = await this.configureAndroidChannelAsync();
+        console.log(
+          '[NotificationService] Android channel created:',
+          channel?.id ?? ISTIGFAR_CHANNEL_ID
+        );
+      }
+
       await this.registerNotificationCategoriesAsync();
       await this.requestNotificationPermissionsAsync();
       this.registerResponseListener();
@@ -161,7 +222,6 @@ class NotificationServiceClass {
 
   /**
    * Requests foreground and background location permissions required for geofencing.
-   * Returns `false` if either permission is denied.
    */
   public async requestPermissions(): Promise<boolean> {
     return this.requestLocationPermissionsAsync(false);
@@ -215,9 +275,61 @@ class NotificationServiceClass {
   }
 
   /**
+   * Schedules a local notification using the latest Expo SDK 58 trigger APIs.
+   * Accepts a `Date`, `{ hour, minute, repeats, weekday? }`, or `{ seconds, repeats }`.
+   */
+  public async scheduleNotification(
+    config: ScheduleNotificationConfig
+  ): Promise<string | null> {
+    if (Platform.OS === 'web') {
+      return null;
+    }
+
+    try {
+      const ready = await this.prepareLocalNotificationAsync();
+      if (!ready) {
+        return null;
+      }
+
+      const expoTrigger = this.buildExpoTrigger(config);
+      if (!expoTrigger) {
+        return null;
+      }
+
+      if (config.id) {
+        await this.cancelNotification(config.id);
+      }
+
+      const title = config.title?.trim() || DEFAULT_ISTIGFAR_NOTIFICATION.title;
+      const body = config.body?.trim() || DEFAULT_ISTIGFAR_NOTIFICATION.body;
+      const categoryIdentifier =
+        config.categoryIdentifier ?? NOTIFICATION_CATEGORIES.ISTIGFAR_REMINDER;
+
+      return await Notifications.scheduleNotificationAsync({
+        ...(config.id ? { identifier: config.id } : {}),
+        content: {
+          title,
+          body,
+          color: PRIMARY_NOTIFICATION_COLOR,
+          priority: Notifications.AndroidNotificationPriority.MAX,
+          categoryIdentifier,
+          sound: config.sound === false ? false : 'default',
+          data: {
+            style: 'big_text',
+            categoryIdentifier,
+            ...(config.data ?? {}),
+          },
+        },
+        trigger: expoTrigger,
+      });
+    } catch (error) {
+      console.warn('[NotificationService] Failed to schedule notification:', error);
+      return null;
+    }
+  }
+
+  /**
    * Schedules a daily repeating local notification at the given 24-hour time.
-   * Uses `SchedulableTriggerInputTypes.DAILY` (Expo SDK 58 equivalent of daily
-   * `{ hour, minute, repeats: true }`) with interactive category buttons.
    */
   public async scheduleTimeBasedNotification(
     id: string,
@@ -227,62 +339,58 @@ class NotificationServiceClass {
     minute: number,
     categoryIdentifier: string = NOTIFICATION_CATEGORIES.ISTIGFAR_REMINDER
   ): Promise<string | null> {
+    return this.scheduleNotification({
+      id,
+      title,
+      body,
+      type: 'time',
+      trigger: { hour, minute, repeats: true },
+      categoryIdentifier,
+    });
+  }
+
+  /**
+   * Sends an immediate local notification through the configured Android channel.
+   */
+  public async presentImmediateNotification(
+    title: string = DEFAULT_ISTIGFAR_NOTIFICATION.title,
+    body: string = DEFAULT_ISTIGFAR_NOTIFICATION.body,
+    categoryIdentifier: string = NOTIFICATION_CATEGORIES.ISTIGFAR_REMINDER,
+    data?: Record<string, unknown>
+  ): Promise<string | null> {
     if (Platform.OS === 'web') {
       return null;
     }
 
-    if (
-      !Number.isInteger(hour) ||
-      hour < 0 ||
-      hour > 23 ||
-      !Number.isInteger(minute) ||
-      minute < 0 ||
-      minute > 59
-    ) {
-      console.warn(
-        '[NotificationService] Invalid schedule time:',
-        hour,
-        minute
-      );
+    const ready = await this.prepareLocalNotificationAsync();
+    if (!ready) {
       return null;
     }
 
-    try {
-      const ready = await this.prepareLocalNotificationAsync();
-      if (!ready) {
-        return null;
-      }
-      await this.cancelNotification(id);
+    const resolvedTitle = title.trim() || DEFAULT_ISTIGFAR_NOTIFICATION.title;
+    const resolvedBody = body.trim() || DEFAULT_ISTIGFAR_NOTIFICATION.body;
 
-      const soundEnabled = useSettings.getState().soundEnabled === 'true';
+    const trigger: Notifications.NotificationTriggerInput =
+      Platform.OS === 'android'
+        ? { channelId: ISTIGFAR_CHANNEL_ID }
+        : null;
 
-      const trigger: Notifications.DailyTriggerInput = {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour,
-        minute,
-        ...(Platform.OS === 'android'
-          ? { channelId: REMINDERS_ANDROID_CHANNEL_ID }
-          : {}),
-      };
-
-      return await Notifications.scheduleNotificationAsync({
-        identifier: id,
-        content: {
-          title,
-          body,
+    return Notifications.scheduleNotificationAsync({
+      content: {
+        title: resolvedTitle,
+        body: resolvedBody,
+        color: PRIMARY_NOTIFICATION_COLOR,
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        categoryIdentifier,
+        sound: 'default',
+        data: {
+          style: 'big_text',
           categoryIdentifier,
-          color: PRIMARY_NOTIFICATION_COLOR,
-          sound: soundEnabled ? 'default' : false,
+          ...(data ?? {}),
         },
-        trigger,
-      });
-    } catch (error) {
-      console.warn(
-        '[NotificationService] Failed to schedule time-based notification:',
-        error
-      );
-      return null;
-    }
+      },
+      trigger,
+    });
   }
 
   /**
@@ -298,7 +406,7 @@ class NotificationServiceClass {
     if (!granted) {
       Alert.alert(
         'إذن الإشعارات',
-        'يرجى السماح بالإشعارات من إعدادات الجهاز لتفعيل التذكيرات اليومية.'
+        'يرجى السماح بالإشعارات من إعدادات الجهاز لتفعيل التذكيرات.'
       );
       return false;
     }
@@ -436,8 +544,6 @@ class NotificationServiceClass {
 
   /**
    * Synchronizes registered OS geofences with all saved addresses in SQLite.
-   * Stops geofencing when no addresses exist; silently no-ops if permissions or
-   * TaskManager are unavailable.
    */
   public async syncGeofences(): Promise<void> {
     if (Platform.OS === 'web') {
@@ -525,6 +631,115 @@ class NotificationServiceClass {
     }
   }
 
+  private buildExpoTrigger(
+    config: ScheduleNotificationConfig
+  ): Notifications.SchedulableNotificationTriggerInput | null {
+    const androidChannel =
+      Platform.OS === 'android'
+        ? { channelId: ISTIGFAR_CHANNEL_ID }
+        : {};
+
+    const { trigger, type } = config;
+
+    if (trigger instanceof Date) {
+      if (Number.isNaN(trigger.getTime()) || trigger.getTime() <= Date.now()) {
+        console.warn(
+          '[NotificationService] Specific trigger date must be in the future:',
+          trigger
+        );
+        return null;
+      }
+
+      return {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: trigger,
+        ...androidChannel,
+      };
+    }
+
+    if (type === 'interval' || isIntervalTrigger(trigger)) {
+      if (!isIntervalTrigger(trigger)) {
+        console.warn(
+          '[NotificationService] Interval type requires a { seconds, repeats } trigger.'
+        );
+        return null;
+      }
+
+      if (!Number.isFinite(trigger.seconds) || trigger.seconds <= 0) {
+        console.warn(
+          '[NotificationService] Invalid interval seconds:',
+          trigger.seconds
+        );
+        return null;
+      }
+
+      const repeats = trigger.repeats ?? false;
+      const roundedSeconds = Math.round(trigger.seconds);
+      // iOS UNTimeIntervalNotificationTrigger requires >= 60s when repeats is true
+      const normalizedSeconds =
+        Platform.OS === 'ios' && repeats
+          ? Math.max(60, roundedSeconds)
+          : Math.max(1, roundedSeconds);
+
+      return {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds: normalizedSeconds,
+        repeats,
+        ...androidChannel,
+      };
+    }
+
+    const { hour, minute, repeats = true, weekday } = trigger;
+    if (
+      !Number.isInteger(hour) ||
+      hour < 0 ||
+      hour > 23 ||
+      !Number.isInteger(minute) ||
+      minute < 0 ||
+      minute > 59
+    ) {
+      console.warn(
+        '[NotificationService] Invalid time trigger values:',
+        hour,
+        minute
+      );
+      return null;
+    }
+
+    if (!repeats) {
+      return {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: computeNextDateForTime(hour, minute),
+        ...androidChannel,
+      };
+    }
+
+    if (weekday !== undefined) {
+      if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) {
+        console.warn(
+          '[NotificationService] Invalid weekday value (expected 1-7):',
+          weekday
+        );
+        return null;
+      }
+
+      return {
+        type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+        weekday,
+        hour,
+        minute,
+        ...androidChannel,
+      };
+    }
+
+    return {
+      type: Notifications.SchedulableTriggerInputTypes.DAILY,
+      hour,
+      minute,
+      ...androidChannel,
+    };
+  }
+
   private configureNotificationHandler(): void {
     if (this.handlerConfigured) {
       return;
@@ -532,30 +747,32 @@ class NotificationServiceClass {
 
     Notifications.setNotificationHandler({
       handleNotification: async () => ({
+        shouldShowAlert: true,
         shouldShowBanner: true,
         shouldShowList: true,
-        shouldPlaySound: useSettings.getState().soundEnabled === 'true',
+        shouldPlaySound: true,
         shouldSetBadge: false,
+        priority: Notifications.AndroidNotificationPriority.MAX,
       }),
     });
     this.handlerConfigured = true;
   }
 
-  private async configureAndroidChannelAsync(): Promise<void> {
+  private async configureAndroidChannelAsync(): Promise<Notifications.NotificationChannel | null> {
     if (Platform.OS !== 'android') {
-      return;
+      return null;
     }
 
-    await Notifications.setNotificationChannelAsync(
-      REMINDERS_ANDROID_CHANNEL_ID,
-      {
-        name: 'التذكيرات اليومية',
-        importance: Notifications.AndroidImportance.HIGH,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: PRIMARY_NOTIFICATION_COLOR,
-        sound: 'default',
-      }
-    );
+    return Notifications.setNotificationChannelAsync(ISTIGFAR_CHANNEL_ID, {
+      name: ISTIGFAR_CHANNEL_NAME,
+      importance: Notifications.AndroidImportance.MAX,
+      lightColor: PRIMARY_NOTIFICATION_COLOR,
+      vibrationPattern: [0, 250, 250, 250],
+      sound: 'default',
+      enableLights: true,
+      enableVibrate: true,
+      showBadge: true,
+    });
   }
 
   private registerResponseListener(): void {
