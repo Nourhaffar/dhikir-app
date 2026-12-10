@@ -17,7 +17,9 @@ import {
   ArrowRight,
   BellRinging,
   CalendarBlank,
+  CaretLeft,
   MapPin,
+  MapPinArea,
   Plus,
   Repeat,
   SpeakerHigh,
@@ -27,6 +29,7 @@ import {
 } from 'phosphor-react-native';
 import { db } from '../db/database';
 import type { SettingsStackParamList } from '../navigation/types';
+import { getAllAddresses } from '../services/LocationDB';
 import {
   NotificationService,
   REMINDER_IDENTIFIERS,
@@ -44,9 +47,12 @@ interface ActiveNotificationRow {
   status: number;
   zikr_name: string | null;
   zikr_content: string | null;
+  address_names: string | null;
 }
 
 const PALETTE_PRIMARY_CONTAINER = '#E6F0EA';
+const PALETTE_ACCENT_CONTAINER = '#FFEFCE';
+const PALETTE_ON_ACCENT_CONTAINER = '#3D2E00';
 const PALETTE_ON_SURFACE_SECONDARY = '#484741';
 
 const ISTIGFAR_REMINDER_TITLE = 'حان وقت الاستغفار';
@@ -122,6 +128,7 @@ export function NotificationManagementScreen() {
   const [activeNotifications, setActiveNotifications] = useState<
     ActiveNotificationRow[]
   >([]);
+  const [savedAddressCount, setSavedAddressCount] = useState<number>(0);
 
   const refreshActiveNotifications = useCallback(() => {
     try {
@@ -131,17 +138,29 @@ export function NotificationManagementScreen() {
                 n.notification_type,
                 n.status,
                 a.name AS zikr_name,
-                d.content AS zikr_content
+                d.content AS zikr_content,
+                GROUP_CONCAT(addr.name, '، ') AS address_names
          FROM notification n
          LEFT JOIN azkar a ON n.azkar_id = a.azkar_id
          LEFT JOIN azkar_description d
            ON n.azkar_id = d.azkar_id AND d.language = 0
+         LEFT JOIN address_to_notification atn
+           ON n.notification_id = atn.notification_id
+         LEFT JOIN address addr
+           ON atn.address_id = addr.address_id
          WHERE n.status = 1
+         GROUP BY n.notification_id
          ORDER BY n.notification_id DESC`
       );
       setActiveNotifications(rows);
     } catch {
       setActiveNotifications([]);
+    }
+
+    try {
+      setSavedAddressCount(getAllAddresses().length);
+    } catch {
+      setSavedAddressCount(0);
     }
   }, []);
 
@@ -401,6 +420,49 @@ export function NotificationManagementScreen() {
           </View>
         </View>
 
+        {/* Geofence Addresses Shortcut */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionHeading, colorStyles.sectionHeading]}>
+            التذكير حسب المكان
+          </Text>
+          <TouchableOpacity
+            onPress={() => {
+              triggerHaptic();
+              navigation.navigate('SavedAddresses');
+            }}
+            activeOpacity={0.8}
+            style={[styles.cardGroup, styles.addressNavCard, colorStyles.card]}
+            accessibilityRole="button"
+            accessibilityLabel="العناوين المحفوظة"
+          >
+            <View style={styles.reminderInfoGroup}>
+              <View
+                style={[styles.smallIconBox, colorStyles.accentIconBox]}
+              >
+                <MapPinArea
+                  size={20}
+                  weight="duotone"
+                  color={isDark ? colors.gold : PALETTE_ON_ACCENT_CONTAINER}
+                />
+              </View>
+              <View style={styles.reminderTextGroup}>
+                <Text style={[styles.toggleLabel, colorStyles.titleText]}>
+                  العناوين المحفوظة
+                </Text>
+                <Text
+                  style={[styles.reminderSubtitle, colorStyles.mutedText]}
+                  numberOfLines={1}
+                >
+                  {savedAddressCount > 0
+                    ? `${toArabicDigits(savedAddressCount)} مواقع محفوظة • إدارة المواقع ونطاق الخريطة`
+                    : 'أضف عنواناً على الخريطة التفاعلية للتذكير عند الوصول'}
+                </Text>
+              </View>
+            </View>
+            <CaretLeft size={18} weight="bold" color={colors.textMuted} />
+          </TouchableOpacity>
+        </View>
+
         {/* Custom Azkar Notifications (DB) */}
         <View style={styles.section}>
           <View style={styles.sectionHeaderRow}>
@@ -479,7 +541,11 @@ export function NotificationManagementScreen() {
                             ]}
                             numberOfLines={1}
                           >
-                            {getNotificationTypeLabel(item.notification_type)}
+                            {item.notification_type === 3
+                              ? `${getNotificationTypeLabel(item.notification_type)} • ${
+                                  item.address_names?.trim() || 'غير مرتبط بعنوان'
+                                }`
+                              : getNotificationTypeLabel(item.notification_type)}
                           </Text>
                         </View>
                       </View>
@@ -514,6 +580,7 @@ export default NotificationManagementScreen;
 function makeColorStyles(colors: ThemeColors, isDark: boolean) {
   const accentPrimary = isDark ? colors.primaryLight : colors.primary;
   const primaryContainer = isDark ? '#172C22' : PALETTE_PRIMARY_CONTAINER;
+  const accentContainer = isDark ? '#33290D' : PALETTE_ACCENT_CONTAINER;
   const sectionHeadingColor = isDark
     ? colors.textMuted
     : PALETTE_ON_SURFACE_SECONDARY;
@@ -555,6 +622,9 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
     },
     iconBoxPrimary: {
       backgroundColor: primaryContainer,
+    },
+    accentIconBox: {
+      backgroundColor: accentContainer,
     },
     deleteBtn: {
       backgroundColor: isDark ? '#2B1618' : '#FEF2F2',
@@ -662,6 +732,15 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 2,
     overflow: 'hidden',
+  },
+  addressNavCard: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 12,
   },
   divider: {
     height: StyleSheet.hairlineWidth,

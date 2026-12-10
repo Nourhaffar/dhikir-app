@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Modal,
   Platform,
@@ -8,21 +7,23 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import * as Location from 'expo-location';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   CheckCircle,
   LinkSimple,
   MapPin,
+  PencilSimple,
   Plus,
   Trash,
   X,
 } from 'phosphor-react-native';
+import AddressMapFormModal, {
+  type AddressFormValues,
+} from '../components/AddressMapFormModal';
 import Header from '../components/Header';
 import { db } from '../db/database';
 import {
@@ -74,13 +75,9 @@ export function SavedAddressesScreen() {
     []
   );
   const [trackingActive, setTrackingActive] = useState<boolean>(false);
-  const [addingLocation, setAddingLocation] = useState<boolean>(false);
-  const [pendingCoords, setPendingCoords] = useState<{
-    latitude: number;
-    longitude: number;
-  } | null>(null);
-  const [addressNameDraft, setAddressNameDraft] = useState<string>('');
-  const [addressNameError, setAddressNameError] = useState<string | null>(null);
+  const [addressFormVisible, setAddressFormVisible] = useState<boolean>(false);
+  const [editingAddress, setEditingAddress] =
+    useState<AddressFormValues | null>(null);
 
   const [selectedAddress, setSelectedAddress] =
     useState<AddressWithNotificationCount | null>(null);
@@ -135,107 +132,70 @@ export function SavedAddressesScreen() {
     }
   }, [azkarOptions.length, pickingZikrToLink]);
 
-  const saveNewLocation = useCallback(
-    async (rawName: string, latitude: number, longitude: number) => {
-      const trimmed = rawName.trim();
-      if (trimmed.length === 0) {
-        Alert.alert('تنبيه', 'يرجى إدخال اسم الموقع.');
-        return;
-      }
+  const handleOpenAddAddress = useCallback(() => {
+    triggerHaptic();
+    setEditingAddress(null);
+    setAddressFormVisible(true);
+  }, [triggerHaptic]);
 
+  const handleOpenEditAddress = useCallback(
+    (item: AddressWithNotificationCount) => {
+      triggerHaptic();
+      setEditingAddress({
+        address_id: item.address_id,
+        name: item.name,
+        latitude: item.latitude,
+        longitude: item.longitude,
+        radius: item.radius,
+      });
+      setAddressFormVisible(true);
+    },
+    [triggerHaptic]
+  );
+
+  const handleCloseAddressForm = useCallback(() => {
+    setAddressFormVisible(false);
+    setEditingAddress(null);
+  }, []);
+
+  const handleSaveAddressForm = useCallback(
+    async (values: AddressFormValues) => {
       try {
-        await NotificationService.addLocationAndSync(
-          trimmed,
-          latitude,
-          longitude,
-          200
-        );
+        if (values.address_id) {
+          await NotificationService.updateLocationAndSync(
+            values.address_id,
+            values.name,
+            values.latitude,
+            values.longitude,
+            values.radius
+          );
+        } else {
+          await NotificationService.addLocationAndSync(
+            values.name,
+            values.latitude,
+            values.longitude,
+            values.radius
+          );
+        }
+
+        if (Platform.OS !== 'web') {
+          const granted =
+            await NotificationService.requestLocationPermissionsAsync(true);
+          if (granted) {
+            await NotificationService.syncGeofences();
+          }
+        }
+
         refreshAddresses();
         await refreshTrackingStatus();
+        setAddressFormVisible(false);
+        setEditingAddress(null);
       } catch {
-        Alert.alert('خطأ', 'تعذر حفظ الموقع وتفعيل التذكير الجغرافي.');
+        Alert.alert('خطأ', 'تعذر حفظ العنوان وتفعيل التذكير الجغرافي.');
       }
     },
     [refreshAddresses, refreshTrackingStatus]
   );
-
-  const handleAddCurrentLocation = useCallback(async () => {
-    if (addingLocation) {
-      return;
-    }
-
-    triggerHaptic();
-
-    if (Platform.OS === 'web') {
-      Alert.alert(
-        'غير مدعوم',
-        'تذكيرات الموقع الجغرافي غير مدعومة على المتصفح.'
-      );
-      return;
-    }
-
-    setAddingLocation(true);
-    try {
-      const granted =
-        await NotificationService.requestLocationPermissionsAsync(true);
-      if (!granted) {
-        return;
-      }
-
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      const { latitude, longitude } = position.coords;
-
-      if (Platform.OS === 'ios') {
-        Alert.prompt(
-          'إضافة موقع تذكير',
-          'أدخل اسماً لهذا الموقع (مثل: المسجد، المنزل، العمل)',
-          [
-            { text: 'إلغاء', style: 'cancel' },
-            {
-              text: 'حفظ',
-              onPress: (inputName?: string) => {
-                void saveNewLocation(inputName ?? '', latitude, longitude);
-              },
-            },
-          ],
-          'plain-text',
-          '',
-          'default'
-        );
-      } else {
-        setAddressNameDraft('');
-        setAddressNameError(null);
-        setPendingCoords({ latitude, longitude });
-      }
-    } catch {
-      Alert.alert(
-        'تعذر تحديد الموقع',
-        'تعذر الحصول على موقعك الحالي الآن. يرجى التأكد من تفعيل خدمة الموقع والمحاولة مرة أخرى.'
-      );
-    } finally {
-      setAddingLocation(false);
-    }
-  }, [addingLocation, saveNewLocation, triggerHaptic]);
-
-  const handleConfirmAndroidAddressName = useCallback(() => {
-    if (!pendingCoords) {
-      return;
-    }
-
-    const trimmed = addressNameDraft.trim();
-    if (trimmed.length === 0) {
-      setAddressNameError('يرجى إدخال اسم الموقع');
-      return;
-    }
-
-    const coords = pendingCoords;
-    setPendingCoords(null);
-    setAddressNameDraft('');
-    setAddressNameError(null);
-    void saveNewLocation(trimmed, coords.latitude, coords.longitude);
-  }, [addressNameDraft, pendingCoords, saveNewLocation]);
 
   const handleDeleteAddress = useCallback(
     (item: AddressWithNotificationCount) => {
@@ -370,7 +330,7 @@ export function SavedAddressesScreen() {
               </Text>
               <Text style={[styles.subtext, colorStyles.muted]}>
                 {trackingActive
-                  ? 'مفعّل • يصلك الذكر عند دخول نطاق ٢٠٠ م'
+                  ? 'مفعّل • يصلك الذكر عند دخول النطاق المحدد لكل عنوان'
                   : 'أضف موقعاً واحداً على الأقل لتفعيل المراقبة'}
               </Text>
             </View>
@@ -396,27 +356,16 @@ export function SavedAddressesScreen() {
           </View>
         </View>
 
-        {/* Add Current Location CTA */}
+        {/* Add New Address CTA */}
         <TouchableOpacity
-          onPress={() => void handleAddCurrentLocation()}
+          onPress={handleOpenAddAddress}
           activeOpacity={0.85}
-          disabled={addingLocation}
-          style={[
-            styles.addLocationButton,
-            colorStyles.addButton,
-            addingLocation && styles.addLocationButtonDisabled,
-          ]}
+          style={[styles.addLocationButton, colorStyles.addButton]}
           accessibilityRole="button"
-          accessibilityLabel="إضافة موقع حالي"
+          accessibilityLabel="إضافة عنوان جديد"
         >
-          {addingLocation ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <>
-              <Plus size={18} weight="bold" color="#FFFFFF" />
-              <Text style={styles.addLocationButtonText}>إضافة موقع حالي</Text>
-            </>
-          )}
+          <Plus size={18} weight="bold" color="#FFFFFF" />
+          <Text style={styles.addLocationButtonText}>إضافة عنوان جديد</Text>
         </TouchableOpacity>
 
         {/* Saved Addresses List */}
@@ -428,8 +377,8 @@ export function SavedAddressesScreen() {
             {addresses.length === 0 ? (
               <View style={styles.emptyBox}>
                 <Text style={[styles.emptyText, colorStyles.muted]}>
-                  لا توجد أماكن محفوظة للتذكير بعد. اضغط على "إضافة موقع حالي"
-                  لإضافة أول عنوان.
+                  لا توجد أماكن محفوظة للتذكير بعد. اضغط على "إضافة عنوان جديد"
+                  لتحديد الموقع والنطاق على الخريطة.
                 </Text>
               </View>
             ) : (
@@ -471,15 +420,35 @@ export function SavedAddressesScreen() {
                       </View>
                     </TouchableOpacity>
 
-                    <TouchableOpacity
-                      onPress={() => handleDeleteAddress(item)}
-                      hitSlop={8}
-                      style={[styles.deleteBtn, colorStyles.deleteBtn]}
-                      accessibilityRole="button"
-                      accessibilityLabel={`حذف موقع ${item.name}`}
-                    >
-                      <Trash size={18} weight="regular" color={colors.danger} />
-                    </TouchableOpacity>
+                    <View style={styles.rowActionsGroup}>
+                      <TouchableOpacity
+                        onPress={() => handleOpenEditAddress(item)}
+                        hitSlop={8}
+                        style={[styles.editBtn, colorStyles.editBtn]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`تعديل موقع ${item.name}`}
+                      >
+                        <PencilSimple
+                          size={18}
+                          weight="regular"
+                          color={isDark ? colors.primaryLight : colors.primary}
+                        />
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => handleDeleteAddress(item)}
+                        hitSlop={8}
+                        style={[styles.deleteBtn, colorStyles.deleteBtn]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`حذف موقع ${item.name}`}
+                      >
+                        <Trash
+                          size={18}
+                          weight="regular"
+                          color={colors.danger}
+                        />
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </React.Fragment>
               ))
@@ -488,77 +457,13 @@ export function SavedAddressesScreen() {
         </View>
       </ScrollView>
 
-      {/* Android Address Name Modal */}
-      <Modal
-        visible={pendingCoords !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPendingCoords(null)}
-      >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setPendingCoords(null)}
-        >
-          <Pressable
-            style={[styles.modalCard, colorStyles.modalCard]}
-            onPress={() => undefined}
-          >
-            <Text style={[styles.modalTitle, colorStyles.text]}>
-              إضافة موقع تذكير
-            </Text>
-            <Text style={[styles.modalSubtitle, colorStyles.muted]}>
-              أدخل اسماً لهذا الموقع (مثل: المسجد، المنزل، العمل)
-            </Text>
-
-            <TextInput
-              value={addressNameDraft}
-              onChangeText={(value) => {
-                setAddressNameDraft(value);
-                if (addressNameError && value.trim().length > 0) {
-                  setAddressNameError(null);
-                }
-              }}
-              placeholder="مثال: المسجد القريب"
-              placeholderTextColor={colors.textMuted}
-              style={[
-                styles.addressInput,
-                colorStyles.addressInput,
-                addressNameError ? colorStyles.addressInputError : null,
-              ]}
-              textAlign="right"
-              autoFocus
-              returnKeyType="done"
-              onSubmitEditing={handleConfirmAndroidAddressName}
-              accessibilityLabel="اسم الموقع"
-            />
-            {addressNameError ? (
-              <Text style={[styles.inputErrorText, colorStyles.inputErrorText]}>
-                {addressNameError}
-              </Text>
-            ) : null}
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                onPress={() => setPendingCoords(null)}
-                style={[styles.modalCancelBtn, colorStyles.modalCancelBtn]}
-                accessibilityRole="button"
-              >
-                <Text style={[styles.modalCancelText, colorStyles.text]}>
-                  إلغاء
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={handleConfirmAndroidAddressName}
-                style={[styles.modalSaveBtn, colorStyles.addButton]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.modalSaveText}>حفظ</Text>
-              </TouchableOpacity>
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      {/* Interactive Map Address Form Modal */}
+      <AddressMapFormModal
+        visible={addressFormVisible}
+        initialAddress={editingAddress}
+        onClose={handleCloseAddressForm}
+        onSave={handleSaveAddressForm}
+      />
 
       {/* Linked Notifications & Link Zikr Modal */}
       <Modal
@@ -779,6 +684,9 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
       backgroundColor: colors.primary,
       shadowColor: colors.primary,
     },
+    editBtn: {
+      backgroundColor: primaryContainer,
+    },
     deleteBtn: {
       backgroundColor: isDark ? '#2B1618' : '#FEF2F2',
     },
@@ -788,17 +696,6 @@ function makeColorStyles(colors: ThemeColors, isDark: boolean) {
     },
     modalCancelBtn: {
       backgroundColor: surfaceMuted,
-    },
-    addressInput: {
-      backgroundColor: surfaceMuted,
-      borderColor: colors.border,
-      color: colors.text,
-    },
-    addressInputError: {
-      borderColor: colors.danger,
-    },
-    inputErrorText: {
-      color: colors.danger,
     },
     linkedNotifItem: {
       backgroundColor: surfaceMuted,
@@ -890,9 +787,6 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 2,
   },
-  addLocationButtonDisabled: {
-    opacity: 0.7,
-  },
   addLocationButtonText: {
     fontFamily: fontFamilies.cairoBold,
     fontSize: 15,
@@ -950,6 +844,20 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
+  rowActionsGroup: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  editBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   deleteBtn: {
     width: 36,
     height: 36,
@@ -979,28 +887,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     writingDirection: 'rtl',
     flexShrink: 1,
-  },
-  modalSubtitle: {
-    fontFamily: fontFamilies.tajawalRegular,
-    fontSize: 14,
-    lineHeight: 20,
-    textAlign: 'center',
-    writingDirection: 'rtl',
-  },
-  addressInput: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    fontFamily: fontFamilies.tajawalRegular,
-    fontSize: 15,
-    writingDirection: 'rtl',
-  },
-  inputErrorText: {
-    fontFamily: fontFamilies.cairoMedium,
-    fontSize: 12,
-    textAlign: 'right',
-    writingDirection: 'rtl',
   },
   modalActions: {
     direction: 'rtl',

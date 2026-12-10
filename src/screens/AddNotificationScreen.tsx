@@ -15,7 +15,7 @@ import {
   View,
   type ListRenderItemInfo,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import {
@@ -26,13 +26,22 @@ import {
   Clock,
   MagnifyingGlass,
   MapPin,
+  Plus,
   Repeat,
   X,
 } from 'phosphor-react-native';
+import AddressMapFormModal, {
+  type AddressFormValues,
+} from '../components/AddressMapFormModal';
 import DateTimeSelector from '../components/DateTimeSelector';
 import Header from '../components/Header';
 import { db } from '../db/database';
 import type { SettingsStackParamList } from '../navigation/types';
+import {
+  getAllAddresses,
+  linkNotificationToAddress,
+  type Address,
+} from '../services/LocationDB';
 import { NotificationService } from '../services/NotificationService';
 import { useSettings } from '../store/useSettings';
 import { useTheme } from '../theme/ThemeProvider';
@@ -99,7 +108,24 @@ export function AddNotificationScreen() {
   const [specificDateTime, setSpecificDateTime] = useState<Date>(
     createDefaultFutureDateTime
   );
+  const [savedAddresses, setSavedAddresses] = useState<Address[]>([]);
+  const [selectedAddressIds, setSelectedAddressIds] = useState<number[]>([]);
+  const [addressFormVisible, setAddressFormVisible] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+
+  const refreshSavedAddresses = useCallback(() => {
+    try {
+      setSavedAddresses(getAllAddresses());
+    } catch {
+      setSavedAddresses([]);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshSavedAddresses();
+    }, [refreshSavedAddresses])
+  );
 
   useEffect(() => {
     try {
@@ -140,6 +166,48 @@ export function AddNotificationScreen() {
       void Haptics.selectionAsync();
     }
   }, [hapticsEnabled]);
+
+  const toggleAddressSelection = useCallback(
+    (addressId: number) => {
+      triggerHaptic();
+      setSelectedAddressIds((prev) =>
+        prev.includes(addressId)
+          ? prev.filter((id) => id !== addressId)
+          : [...prev, addressId]
+      );
+    },
+    [triggerHaptic]
+  );
+
+  const handleSaveNewAddress = useCallback(
+    async (values: AddressFormValues) => {
+      try {
+        const newAddressId = await NotificationService.addLocationAndSync(
+          values.name,
+          values.latitude,
+          values.longitude,
+          values.radius
+        );
+
+        if (Platform.OS !== 'web') {
+          const granted =
+            await NotificationService.requestLocationPermissionsAsync(true);
+          if (granted) {
+            await NotificationService.syncGeofences();
+          }
+        }
+
+        refreshSavedAddresses();
+        setSelectedAddressIds((prev) =>
+          prev.includes(newAddressId) ? prev : [...prev, newAddressId]
+        );
+        setAddressFormVisible(false);
+      } catch {
+        Alert.alert('خطأ', 'تعذر حفظ العنوان الجديد.');
+      }
+    },
+    [refreshSavedAddresses]
+  );
 
   const handleSave = useCallback(async () => {
     if (saving) {
@@ -245,6 +313,11 @@ export function AddNotificationScreen() {
           Alert.alert('خطأ', 'تعذر جدولة التذكير المحدد.');
           return;
         }
+      } else if (notificationCategory === 'location') {
+        for (const addressId of selectedAddressIds) {
+          linkNotificationToAddress(addressId, notificationId);
+        }
+        await NotificationService.syncGeofences();
       }
 
       navigation.goBack();
@@ -261,6 +334,7 @@ export function AddNotificationScreen() {
     notificationCategory,
     periodicMode,
     saving,
+    selectedAddressIds,
     selectedZikr,
     specificDateTime,
     triggerHaptic,
@@ -746,16 +820,135 @@ export function AddNotificationScreen() {
                 { backgroundColor: colors.card, borderColor: colors.border },
               ]}
             >
-              <View style={styles.locationInfoHeader}>
-                <MapPin size={20} weight="duotone" color={accentPrimary} />
-                <Text style={[styles.cardTitle, { color: colors.text }]}>
-                  تذكير مرتبط بالموقع
-                </Text>
+              <View style={styles.locationHeaderRow}>
+                <View style={styles.locationInfoHeader}>
+                  <MapPin size={20} weight="duotone" color={accentPrimary} />
+                  <Text style={[styles.cardTitle, { color: colors.text }]}>
+                    تذكير مرتبط بالموقع
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => {
+                    triggerHaptic();
+                    setAddressFormVisible(true);
+                  }}
+                  activeOpacity={0.8}
+                  style={[
+                    styles.addAddressInlineBtn,
+                    { backgroundColor: primaryContainer },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="إضافة عنوان جديد"
+                >
+                  <Plus size={14} weight="bold" color={accentPrimary} />
+                  <Text
+                    style={[
+                      styles.addAddressInlineText,
+                      { color: accentPrimary },
+                    ]}
+                  >
+                    إضافة عنوان
+                  </Text>
+                </TouchableOpacity>
               </View>
+
               <Text style={[styles.locationDesc, { color: colors.textMuted }]}>
-                سيتم حفظ هذا التذكير في قاعدة البيانات كتنبيه موقع جغرافي،
-                ويمكنك ربطه بالعناوين المحفوظة لاحقاً.
+                اختر عنواناً أو أكثر ليصلك الذكر عند دخول نطاقه الجغرافي، أو
+                أضف عنواناً جديداً على الخريطة.
               </Text>
+
+              {savedAddresses.length === 0 ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    triggerHaptic();
+                    setAddressFormVisible(true);
+                  }}
+                  activeOpacity={0.85}
+                  style={[
+                    styles.emptyAddressCta,
+                    {
+                      backgroundColor: surfaceMuted,
+                      borderColor: colors.border,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <MapPin size={20} weight="duotone" color={accentPrimary} />
+                  <Text
+                    style={[styles.emptyAddressCtaText, { color: accentPrimary }]}
+                  >
+                    إضافة عنوان جديد على الخريطة
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.addressPickList}>
+                  {savedAddresses.map((addr) => {
+                    const isSelected = selectedAddressIds.includes(
+                      addr.address_id
+                    );
+                    return (
+                      <TouchableOpacity
+                        key={addr.address_id}
+                        onPress={() => toggleAddressSelection(addr.address_id)}
+                        activeOpacity={0.8}
+                        style={[
+                          styles.addressPickRow,
+                          {
+                            backgroundColor: isSelected
+                              ? primaryContainer
+                              : surfaceMuted,
+                            borderColor: isSelected
+                              ? colors.primary
+                              : colors.border,
+                          },
+                        ]}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: isSelected }}
+                      >
+                        <View style={styles.addressPickTextGroup}>
+                          <Text
+                            style={[
+                              styles.addressPickName,
+                              {
+                                color: isSelected ? accentPrimary : colors.text,
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {addr.name}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.addressPickRadius,
+                              { color: colors.textMuted },
+                            ]}
+                          >
+                            {`نطاق ${toArabicDigits(addr.radius)} م`}
+                          </Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.addressCheckCircle,
+                            {
+                              backgroundColor: isSelected
+                                ? colors.primary
+                                : 'transparent',
+                              borderColor: isSelected
+                                ? colors.primary
+                                : colors.border,
+                            },
+                          ]}
+                        >
+                          {isSelected ? (
+                            <Check size={14} weight="bold" color="#FFFFFF" />
+                          ) : null}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
             </View>
           ) : null}
 
@@ -852,6 +1045,12 @@ export function AddNotificationScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+      {/* Interactive Map Address Form Modal */}
+      <AddressMapFormModal
+        visible={addressFormVisible}
+        onClose={() => setAddressFormVisible(false)}
+        onSave={handleSaveNewAddress}
+      />
     </View>
   );
 }
@@ -1023,11 +1222,32 @@ const styles = StyleSheet.create({
     fontSize: 12,
     writingDirection: 'rtl',
   },
+  locationHeaderRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   locationInfoHeader: {
     direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  addAddressInlineBtn: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  addAddressInlineText: {
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 12,
+    writingDirection: 'rtl',
   },
   locationDesc: {
     fontFamily: fontFamilies.tajawalRegular,
@@ -1035,6 +1255,62 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     textAlign: 'right',
     writingDirection: 'rtl',
+  },
+  emptyAddressCta: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+  },
+  emptyAddressCtaText: {
+    fontFamily: fontFamilies.cairoBold,
+    fontSize: 14,
+    writingDirection: 'rtl',
+  },
+  addressPickList: {
+    gap: 8,
+  },
+  addressPickRow: {
+    direction: 'rtl',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  addressPickTextGroup: {
+    flex: 1,
+    gap: 2,
+  },
+  addressPickName: {
+    fontFamily: fontFamilies.cairoSemiBold,
+    fontSize: 14,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  addressPickRadius: {
+    fontFamily: fontFamilies.tajawalRegular,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  addressCheckCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   saveButton: {
     direction: 'rtl',

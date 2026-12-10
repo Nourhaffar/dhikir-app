@@ -17,6 +17,7 @@ import {
   deleteAddress,
   getAllAddresses,
   getNotificationsForAddress,
+  updateAddress,
   type Notification as AddressNotification,
 } from './LocationDB';
 
@@ -606,6 +607,20 @@ class NotificationServiceClass {
     const addressId = addAddress(name, lat, lng, radius);
     await this.syncGeofences();
     return addressId;
+  }
+
+  /**
+   * Updates an existing address in SQLite and re-syncs registered geofences.
+   */
+  public async updateLocationAndSync(
+    addressId: number,
+    name: string,
+    lat: number,
+    lng: number,
+    radius: number
+  ): Promise<void> {
+    updateAddress(addressId, name, lat, lng, radius);
+    await this.syncGeofences();
   }
 
   /**

@@ -17,6 +17,8 @@ export interface Notification {
 export interface AddressWithNotificationCount {
   address_id: number;
   name: string;
+  latitude: number;
+  longitude: number;
   radius: number;
   notificationCount: number;
 }
@@ -53,6 +55,22 @@ export function getAddressById(addressId: number): Address | null {
   return db.getFirstSync<Address>(
     'SELECT address_id, longitude, latitude, name, radius FROM address WHERE address_id = ?',
     [addressId]
+  );
+}
+
+/**
+ * Updates an existing geographic address in `address`.
+ */
+export function updateAddress(
+  addressId: number,
+  name: string,
+  lat: number,
+  lng: number,
+  radius: number
+): void {
+  db.runSync(
+    'UPDATE address SET name = ?, latitude = ?, longitude = ?, radius = ? WHERE address_id = ?',
+    [name.trim(), lat, lng, radius, addressId]
   );
 }
 
@@ -116,7 +134,7 @@ export function getNotificationsForAddress(addressId: number): Notification[] {
  */
 export function getAddressesWithNotificationCount(): AddressWithNotificationCount[] {
   return db.getAllSync<AddressWithNotificationCount>(
-    `SELECT a.address_id, a.name, a.radius, COUNT(atn.notification_id) as notificationCount
+    `SELECT a.address_id, a.name, a.latitude, a.longitude, a.radius, COUNT(atn.notification_id) as notificationCount
      FROM address a
      LEFT JOIN address_to_notification atn ON a.address_id = atn.address_id
      GROUP BY a.address_id`
